@@ -104,7 +104,7 @@
     const sourceOptions=feed?.sources||[['all','All sources']];
     const selectedPlatform=feed?.platformLinks?.find(source=>source.id===filter.source);
     const google=feed?.platformLinks?.find(source=>source.id==='google');
-    const sourceNote=filter.source==='google'?'Google leads come from connected Gmail alerts. Use Google Jobs to see its current listings.':
+    const sourceNote=filter.source==='google'?'Connect a Google Alerts feed in My profile to import new leads. Use Google Jobs to see its current listings.':
       selectedPlatform&&!session?.indexedSearch&&!(filter.source==='indeed'&&session?.indeedOrigin)?'Open this platform for live results. Connected Gmail alerts can add listings here.':'';
     const headline=matching?'Your CV matches':'Explore job openings';
     return `<section class="page"><div class="section-head"><div><h2>${headline}</h2><p>${matching&&workspace?.searchRoles.length?'Target roles · '+esc(list(workspace.searchRoles)):'Search employer listings by role and location.'}</p></div>${matching||feed?`<span class="right">${matching?countLabel(active.length,'match','matches'):countLabel(total,'result')}</span>`:''}</div>
@@ -198,6 +198,12 @@
       ${!workspace.gmailSender?'<p>Sending permission is separate. It lets JobHunter email your CV to an approved hiring address or send your PDF to your Gmail when you enable either feature.</p>':''}
       <p><a href="/privacy">How JobHunter uses Gmail data</a></p>`:'<p>The publisher must configure Gmail.</p>'}
       ${session.gmailAvailable||workspace.gmailConnected?`<div class="action-row">${session.gmailAvailable&&!workspace.gmailSender?'<button class="button dark" type="button" data-gmail="send">Allow Gmail sending</button>':''}<button class="button" type="button" data-gmail="${workspace.gmailConnected?'disconnect':'connect'}">${workspace.gmailConnected?'Disconnect Gmail':'Connect Gmail for alerts'}</button></div>`:''}</section>
+      <section class="panel"><div class="panel-head"><h2>Google Alerts feed</h2>${workspace.googleFeed?'<span class="badge active">Connected</span>':''}</div>
+      ${workspace.googleFeed?`<p>${workspace.googleFeed.state==='unavailable'?'The last check could not read the feed.':workspace.googleFeed.last_checked?'Last checked '+esc(interviewDate(workspace.googleFeed.last_checked))+'.':'Waiting for the first feed check.'}</p>
+      <div class="action-row"><button type="button" class="button" data-google-feed="refresh">Check feed now</button><button type="button" class="button" data-google-feed="disconnect">Disconnect feed</button></div>`:
+      `<p>Create a job alert, choose <strong>RSS feed</strong> as its delivery method, and paste the feed address here. New leads are checked on daily runs.</p>
+      <p><a href="https://www.google.com/alerts" target="_blank" rel="noopener noreferrer">Create a Google Alert ↗</a></p>
+      <form id="google-alert-feed">${field('Private feed address','url','','type="password" autocomplete="off" required maxlength="230"')}<div class="action-row"><button type="submit" class="button dark">Connect feed</button></div></form>`}</section>
       <section class="panel workspace-note"><h2>Daily search</h2><p>${workspace.hired?'Search ended.':workspace.daily?'Daily search is enabled.':'Search runs when you enable automation in the tracker.'}</p><a class="button subtle" href="#tracker">Manage automation</a></section>
       <section class="panel"><h2>Workspace data</h2><p>Remove your CV, preferences, imported mail, application history and reports.</p><button type="button" class="button" id="delete-workspace">Delete my workspace</button></section></aside></div></section>`;
   }
@@ -280,6 +286,16 @@
       const result=await request('/api/gmail/disconnect','POST',{});await refreshWorkspace();
       notify(result.revoked?'Gmail disconnected.':'Saved access removed. You can revoke the grant in Google Account settings.');
     },control);
+    if(control.dataset.googleFeed==='refresh')action(async()=>{
+      const result=await request('/api/google-alert-feed/refresh','POST',{});
+      await refreshWorkspace();
+      notify(result.unavailable?'The Google Alerts feed could not be reached.':result.count?countLabel(result.count,'Google lead')+' checked.':'No new Google leads to add.');
+    },control);
+    if(control.dataset.googleFeed==='disconnect')action(async()=>{
+      await request('/api/google-alert-feed','DELETE');
+      await refreshWorkspace();
+      notify('Google Alerts feed disconnected.');
+    },control);
     if(control.id==='remove-cv')action(async()=>{await request('/api/cv','DELETE');await refreshWorkspace();notify('CV removed.');},control);
     if(control.dataset.save)action(async()=>{await track(control.dataset.save,'saved');dialog.close();await refreshWorkspace();notify('Saved to your tracker.');},control);
   });
@@ -289,7 +305,7 @@
   });
   document.addEventListener('submit',event=>{
     const {target:form,submitter}=event;
-    if(!['search','preferences','cv','report','delete-workspace-form'].includes(form.id))return;
+    if(!['search','preferences','cv','report','delete-workspace-form','google-alert-feed'].includes(form.id))return;
     event.preventDefault();
     const data=new FormData(form);
     if(form.id==='search')action(async()=>{
@@ -321,6 +337,11 @@
       notify(result.running?'CV saved. Search started.':'CV saved. Your matches are ready.');
     },submitter);
     if(form.id==='report'){const date=String(data.get('day'));location.assign('/api/report.pdf?day='+encodeURIComponent(date));}
+    if(form.id==='google-alert-feed')action(async()=>{
+      const result=await request('/api/google-alert-feed','POST',{url:data.get('url')});
+      await refreshWorkspace();
+      notify(result.unavailable?'Feed saved. Google Alerts could not be reached yet.':countLabel(result.count,'Google lead')+' checked.');
+    },submitter);
     if(form.id==='delete-workspace-form')action(async()=>{
       const result=await request('/api/workspace','DELETE',{confirmation:data.get('confirmation')});
       dialog.close();

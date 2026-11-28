@@ -10,6 +10,7 @@ import { platformLinks, hasIndexedSearch, hasJooble, indexSearchSources, searchS
 import { beginGmail, completeGmail, disconnectGmail, gmailConfigured, recruitmentStatuses, revokeGmailToken, upcomingInterviews } from './gmail.js';
 import { authorizedBoards } from './submissions.js';
 import { emailApplicationRoutes } from './email-application.js';
+import { googleFeedUrl, removeGoogleFeed, saveGoogleFeed, syncGoogleFeed } from './google-alert-feed.js';
 import { indeedPublisher, indeedPublisherPage } from './indeed.js';
 import { applicationRows, basePreferences, context, day, linkedJobs, mergeJobs, profile, refreshIndexedJobs, reportSummary, reviewRows, runAccount, runDaily, stamp } from './pipeline.js';
 
@@ -91,16 +92,17 @@ async function cronAuthorized(value,secret) {
 }
 
 async function dashboard(env,owner) {
-  const [p,{results:saved},{results:reports},gmail,{results:inbox},{results:runs},{results:reviews},scheduler]=await Promise.all([profile(env,owner),applicationRows(env,owner),
+  const [p,{results:saved},{results:reports},gmail,{results:inbox},{results:runs},{results:reviews},scheduler,googleFeed]=await Promise.all([profile(env,owner),applicationRows(env,owner),
     env.DB.prepare('SELECT day,email_status FROM daily_reports WHERE owner=? ORDER BY day DESC LIMIT 15').bind(owner).all(),
     env.DB.prepare('SELECT can_send,sender FROM gmail_connections WHERE owner=?').bind(owner).first(),
     env.DB.prepare("SELECT subject,sender,category,received_at,interview_at,job_id,thread_id FROM recruiter_messages WHERE owner=? AND category NOT IN ('alert','review') ORDER BY received_at DESC LIMIT 40").bind(owner).all(),
     env.DB.prepare('SELECT status,trigger,started_at,completed_at,summary FROM automation_runs WHERE owner=? ORDER BY started_at DESC LIMIT 12').bind(owner).all(),reviewRows(env,owner),
-    env.DB.prepare('SELECT last_contact FROM automation_health WHERE id=1').first()]);
+    env.DB.prepare('SELECT last_contact FROM automation_health WHERE id=1').first(),
+    env.DB.prepare('SELECT last_checked,state FROM google_alert_feeds WHERE owner=?').bind(owner).first()]);
   const candidate=p?.cv?await context(env,owner,await jobCatalog(env),p):null;
   return {profile:{...basePreferences,...JSON.parse(p?.preferences||'{}')},cvUpdated:p?.cv_updated||null,cvRetained:!!p?.cv_attachment,daily:!!p?.daily,
     hired:!!p?.employment_confirmed,searchRoles:candidate?.searchRoles||[],matches:candidate?.matches||[],saved,reports,reviews,day:day(),gmailConnected:!!gmail,
-    gmailSender:gmail?.can_send?gmail.sender:null,schedulerLastContact:scheduler?.last_contact||null,
+    gmailSender:gmail?.can_send?gmail.sender:null,schedulerLastContact:scheduler?.last_contact||null,googleFeed:googleFeed??null,
     inbox:inbox.map(({thread_id,...message})=>message),upcomingInterviews:upcomingInterviews(inbox),
     runs:runs.map(row=>({...row,summary:JSON.parse(row.summary||'{}')}))};
 }
@@ -114,7 +116,7 @@ async function deleteWorkspace(env,owner) {
       .bind(id,owner,day(),timestamp)
   ]);
   if(!lease.meta?.changes)throw new FieldError('Workspace data is in use. Try again after the current run finishes.',409);
-  const tables=['oauth_requests','recruiter_messages','private_jobs','discovery_queries','application_reviews',
+  const tables=['oauth_requests','recruiter_messages','google_alert_feeds','private_jobs','discovery_queries','application_reviews',
     'submission_attempts','applications','daily_reports','profiles','automation_runs'];
   let gmail;
   try {
@@ -183,6 +185,18 @@ async function route(request,env,ctx) {
     return asJson(await refreshIndexedJobs(env,owner,{roles:[role],locations:[location]},source,true));
   }
   if(method==='GET'&&path==='/api/workspace')return asJson(await dashboard(env,owner));
+  if(method==='POST'&&path==='/api/google-alert-feed') {
+    if(!env.JH_CV_KEY)throw new FieldError('Google Alerts storage has not been configured.',503);
+    const feed=googleFeedUrl((await json(request))?.url);
+    if(!feed)throw new FieldError('Paste the RSS feed address from Google Alerts.');
+    await saveGoogleFeed(env,owner,feed);
+    return asJson({connected:true,...await syncGoogleFeed(env,owner)});
+  }
+  if(method==='POST'&&path==='/api/google-alert-feed/refresh')return asJson(await syncGoogleFeed(env,owner));
+  if(method==='DELETE'&&path==='/api/google-alert-feed') {
+    await removeGoogleFeed(env,owner);
+    return asJson({ok:true});
+  }
   if(method==='DELETE'&&path==='/api/workspace') {
     if((await json(request))?.confirmation!=='DELETE')throw new FieldError('Type DELETE to confirm workspace deletion.');
     return asJson(await deleteWorkspace(env,owner));

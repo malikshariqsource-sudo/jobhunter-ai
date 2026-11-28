@@ -90,6 +90,27 @@ function listingName(value, fallback) {
   return {title:split[0],company:split[1]||fallback};
 }
 
+function googlePosting(url) {
+  if(url&&hostMatches(url.hostname,['google.com'])&&url.pathname==='/url')url=urlFor(url.searchParams.get('url')||url.searchParams.get('q'));
+  if(!url)return null;
+  const provider=platforms.find(p=>hostMatches(url.hostname,p.targets))||null;
+  if(!(provider?boardPosting(url,provider):companyPosting(url)))return null;
+  if(provider)normalizeBoardQuery(url,provider);
+  return {url,provider};
+}
+
+export async function googleFeedJob({href,title,description,received}) {
+  const posting=googlePosting(urlFor(href));
+  const time=Date.parse(received),now=Date.now();
+  if(!posting||!Number.isFinite(time)||time<now-15*86400000||time>now+86400000)return null;
+  const {url,provider}=posting;
+  const names=listingName(title,provider?provider.name+' listing':url.hostname.replace(/^www\./,''));
+  const summary=clean(description,700);
+  if(!names||closedListing.test(names.title+' '+summary)||suspicious(names.title+' '+summary))return null;
+  return {id:'google-feed:'+await idOf(url.href),...names,description:summary,location:'',publish:null,discoveredAt:new Date(time).toISOString(),
+    workplace:'unknown',url:url.href,source:provider?.name||'Company career site',viaGoogleAlert:true,discovery:'Google Search alert feed',verified:false};
+}
+
 export async function alertJobs({sender,html,received}) {
   const address=sender.match(/[^\s<>]+@([a-z0-9.-]+)(?:>|$)/i)?.[1]?.toLowerCase();
   const direct=platforms.find(p=>hostMatches(address||'',p.senders));
@@ -99,13 +120,14 @@ export async function alertJobs({sender,html,received}) {
   for(const [,href,label] of [...html.slice(0,250000).matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"']{1,2100})["'][^>]*>([\s\S]*?)<\/a>/gi)].slice(0,120)) {
     let url=urlFor(href), provider=direct;
     const viaGoogleAlert=direct.name==='Google Jobs';
-    if(viaGoogleAlert&&url) {
-      if(hostMatches(url.hostname,['google.com'])&&url.pathname==='/url')url=urlFor(url.searchParams.get('url')||url.searchParams.get('q'));
-      if(!url)continue;
-      provider=platforms.find(p=>hostMatches(url.hostname,p.targets))||null;
+    if(viaGoogleAlert) {
+      const posting=googlePosting(url);
+      if(!posting)continue;
+      ({url,provider}=posting);
+    } else {
+      if(!url||!boardPosting(url,provider))continue;
+      normalizeBoardQuery(url,provider);
     }
-    if(!url||!(provider?boardPosting(url,provider):viaGoogleAlert&&companyPosting(url)))continue;
-    if(provider)normalizeBoardQuery(url,provider);
     const names=listingName(label,provider?provider.name+' listing':url.hostname.replace(/^www\./,''));
     if(!names)continue;
     entries.set(url.href,{id:'alert:'+await idOf(url.href),...names,location:'',description:'',publish:null,discoveredAt:received,workplace:'unknown',url:url.href,

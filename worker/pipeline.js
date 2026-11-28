@@ -6,6 +6,7 @@ import { gmailApplicationAccess, importantReplies, scanGmail, sendGmailMessage }
 import { submitApplications } from './submissions.js';
 import { reportMessage } from './email-application.js';
 import { reportPdf } from './pdf.js';
+import { syncGoogleFeed } from './google-alert-feed.js';
 
 export const basePreferences={first:'',last:'',email:'',phone:'',roles:[],locations:[],skills:[],workplace:'any',salary:0,currency:'PKR',period:'year',gmailLabel:'JobHunter',autoApply:false,autoEmailApply:false,emailDigest:false,dailyCap:3};
 export const stamp=()=>new Date().toISOString();
@@ -141,6 +142,8 @@ export async function runAccount(env,owner,trigger,catalog) {
     try{mailbox=await scanGmail(env,owner,preference);}catch(error){notes.push(error.message);}
     stage='search';
     await advance();
+    const google=await syncGoogleFeed(env,owner);
+    if(google.unavailable)notes.push('The connected Google Alerts feed was unavailable.');
     try{await storeLinked(env,owner,await syndicatedJobs(env,preference));}catch(error){notes.push(error.message);}
     const indexed=await refreshIndexedJobs(env,owner,preference);
     if(indexed.unavailable.length)notes.push('Indexed listings temporarily unavailable from '+indexed.unavailable.join(', ')+'.');
@@ -164,7 +167,7 @@ export async function runAccount(env,owner,trigger,catalog) {
       catch {notes.push('The PDF was saved. Check the tracker for email delivery status.');}
     }
     const result={status:'complete',discovered:fresh.jobs.length,matches:fresh.matches.length,sent:delivery.sent,emailed:delivery.emailed,needsReview:delivery.verify+delivery.review,
-      newReplies:mailbox.newReplies,alerts:mailbox.alerts.length,digest,notes};
+      newReplies:mailbox.newReplies,alerts:mailbox.alerts.length+google.count,digest,notes};
     await env.DB.prepare("UPDATE automation_runs SET status='complete',completed_at=?,summary=? WHERE id=? AND status='running'").bind(stamp(),JSON.stringify(result),run).run();
     return result;
   } catch {

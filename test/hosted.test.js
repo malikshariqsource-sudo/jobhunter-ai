@@ -23,6 +23,7 @@ async function environment() {
   db.exec(await readFile(new URL('../drizzle/0002_cv_first.sql',import.meta.url),'utf8'));
   db.exec(await readFile(new URL('../drizzle/0003_email_applications.sql',import.meta.url),'utf8'));
   db.exec(await readFile(new URL('../drizzle/0004_daily_delivery.sql',import.meta.url),'utf8'));
+  db.exec(await readFile(new URL('../drizzle/0005_google_alert_feed.sql',import.meta.url),'utf8'));
   const binding={prepare(sql){return call([]);function call(values){return {
     bind:(...params)=>call(params),all:async()=>({results:db.prepare(sql).all(...values)}),
     first:async()=>db.prepare(sql).get(...values),run:async()=>{
@@ -312,6 +313,61 @@ test('source filters display private Google alert leads for other companies and 
   assert.equal((await browse('career-sites','a')).total,2);
   assert.equal((await browse('google','b')).total,0);
   assert.equal((await browse('google')).total,0);
+});
+
+test('Google Alerts feeds import private vacancy leads without Gmail and check again on the daily schedule',async t=>{
+  const {env,db}=await environment();
+  const source='/api/google-alert-feed';
+  const feed='https://www.google.com/alerts/feeds/1234567890/0987654321';
+  const candidate='https://careers.example.org/jobs/developer-410';
+  const linkedin='https://www.linkedin.com/jobs/view/794';
+  const time=new Date().toISOString();
+  const entry=(url,title,date=time)=>'<entry><title type="html">'+title+'</title><link href="https://www.google.com/url?rct=j&amp;url='+
+    encodeURIComponent(url)+'"/><published>'+date+'</published><content type="html">UiPath &lt;b&gt;automation&lt;/b&gt; in Lahore</content></entry>';
+  const original=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=original;});
+  let calls=0;
+  let entries=[entry(candidate,'RPA &lt;b&gt;Developer&lt;/b&gt; at QA Employer'),entry(candidate,'RPA Developer at QA Employer'),
+    entry('https://www.google.com/search?q=generic','Generic search'),entry('https://127.0.0.1/jobs/developer-410','Unsafe local listing'),
+    entry('https://jobs.example.org/jobs/developer-420','Expired test vacancy','2020-01-01T04:00:00Z')];
+  globalThis.fetch=async(target,options)=>{
+    assert.equal(target,feed);
+    assert.equal(options.redirect,'error');
+    calls++;
+    return new Response('<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom">'+entries.join('')+'</feed>');
+  };
+  const connect=(url,user='a',from=origin)=>hit(env,source,{user,from,method:'POST',data:{url}});
+  assert.equal((await connect(feed,'')).status,401);
+  assert.equal((await connect(feed,'a','https://other.example')).status,403);
+  for(const url of ['http://www.google.com/alerts/feeds/1234567890/0987654321','https://other.example/alerts/feeds/1234567890/0987654321',feed+'?next=external'])
+    assert.equal((await connect(url)).status,400);
+  assert.equal(calls,0);
+  await hit(env,'/api/profile',{user:'a',method:'POST',data:{roles:'RPA Developer',daily:true}});
+  await hit(env,'/api/cv',{user:'a',method:'POST',contentType:'text/plain',data:fixture});
+  assert.deepEqual(await (await connect(feed)).json(),{connected:true,count:1,unavailable:false});
+  assert.doesNotMatch(db.prepare("SELECT url_cipher FROM google_alert_feeds WHERE owner='a'").get().url_cipher,/1234567890/);
+  const browse=async(user,platform='google')=>await (await hit(env,'/api/jobs?source='+platform,{user})).json();
+  assert.deepEqual((await browse('a')).jobs.map(j=>j.url),[candidate]);
+  assert.equal((await browse('a')).jobs[0].verified,false);
+  assert.equal((await browse('b')).total,0);
+  assert.equal((await browse()).total,0);
+  const before=await (await hit(env,'/api/workspace',{user:'a'})).json();
+  assert.deepEqual(Object.keys(before.googleFeed).sort(),['last_checked','state']);
+  assert.equal(before.gmailConnected,false);
+  await hit(env,source+'/refresh',{user:'a',method:'POST',data:{}});
+  assert.equal(calls,1);
+
+  entries=[entry(linkedin,'RPA Developer at Other Company')];
+  db.prepare("UPDATE google_alert_feeds SET last_checked=0 WHERE owner='a'").run();
+  const run=await hit(env,'/api/internal/automation',{method:'POST',extra:{Authorization:'Bearer '+env.JH_CRON_TOKEN}});
+  assert.equal((await run.json()).processed,1);
+  assert.equal(calls,2);
+  assert.equal((await browse('a','linkedin')).jobs[0].url,linkedin);
+  assert.equal((await browse('a')).total,2);
+
+  assert.equal((await hit(env,source,{user:'a',method:'DELETE'})).status,200);
+  assert.equal((await browse('a')).total,0);
+  assert.equal((await (await hit(env,'/api/workspace',{user:'a'})).json()).googleFeed,null);
 });
 
 test('licensed on-demand search refreshes the selected platform with a private daily limit',async t=>{
