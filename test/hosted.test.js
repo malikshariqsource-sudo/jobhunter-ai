@@ -73,6 +73,7 @@ test('public discovery and private CV matching, tracking and PDFs',async()=>{
   const {env,db}=await environment();
   assert.equal((await hit(env,'/api/workspace')).status,401);
   assert.equal((await (await hit(env,'/api/jobs?place=Lahore&remote=1')).json()).total,1);
+  assert.equal((await (await hit(env,'/api/jobs?source=career-sites')).json()).total,1);
   assert.equal((await hit(env,'/api/profile',{user:'a',method:'POST',from:'https://elsewhere.test',data:{}})).status,403);
   assert.equal((await hit(env,'/api/profile',{user:'a',method:'POST',data:{roles:'RPA Automation Developer',daily:true}})).status,200);
   assert.equal((await hit(env,'/api/cv',{user:'a',method:'POST',contentType:'text/plain',data:fixture})).status,200);
@@ -275,6 +276,28 @@ test('platform links and imported alerts retain canonical vacancy URLs without f
     assert.equal(output[0].viaGoogleAlert,sender.endsWith('@google.com'));
     assert.ok(!output[0].url.includes('utm_source'));
   }
+});
+
+test('the public directory lists all requested platforms and reflects enabled application routes',async()=>{
+  const path='/api/sources?q=RPA%20developer&place=Lahore';
+  const {platforms}=await (await hit({},path)).json();
+  const byId=Object.fromEntries(platforms.map(item=>[item.id,item]));
+  assert.deepEqual(Object.keys(byId).sort(),['career-sites','glassdoor','google','indeed','linkedin','mustakbil','rozee']);
+  assert.equal(byId.linkedin.url,'https://www.linkedin.com/');
+  assert.equal(byId.glassdoor.url,'https://www.glassdoor.com/');
+  assert.equal(byId.linkedin.application,'partner');
+  assert.equal(byId.mustakbil.application,'manual');
+  assert.equal(byId.google.application,'employer');
+  assert.equal(byId['career-sites'].application,'employer-key');
+  const indeedLink=new URL(byId.indeed.url);
+  assert.equal(indeedLink.searchParams.get('q'),'RPA developer');
+  assert.equal(indeedLink.searchParams.get('l'),'Lahore');
+  const configured={JH_PUBLIC_ORIGIN:origin,JH_INDEED_PUBLISHER_ORIGIN:'https://indeed.example.test',
+    JH_INDEED_PUBLISHER_APP:'test-app',JH_INDEED_PUBLISHER_PLACEMENT:'test-placement',
+    JH_GREENHOUSE_AUTH:JSON.stringify({example:{key:'test-only',permission:'employer-authorized'}})};
+  const updated=(await (await hit(configured,path)).json()).platforms;
+  assert.equal(updated.find(item=>item.id==='indeed').discovery,'indeed');
+  assert.equal(updated.find(item=>item.id==='career-sites').application,'authorized-forms');
 });
 
 test('provider job alert variants resolve to individual listings and merge LinkedIn share links',async()=>{

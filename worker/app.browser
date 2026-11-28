@@ -16,6 +16,10 @@
   const jobSymbol=company=>company.split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase();
   const workplaceLabels={remote:'Remote',hybrid:'Hybrid',onsite:'On-site'};
   const sourceNames={greenhouse:'Greenhouse',ashby:'Ashby',lever:'Lever',smartrecruiters:'SmartRecruiters'};
+  const discoveryModes={google:'Google Jobs search and Google Alerts import',indeed:'Indeed search in JobHunter',indexed:'Indexed listings and imported alerts',
+    alerts:'Official site and imported job alerts','employer-feeds':'Live employer feeds and imported career-page listings'};
+  const applicationModes={employer:'Apply through the original listing',manual:'Send your application on Mustakbil',partner:'Direct auto-apply requires platform approval',
+    'authorized-forms':'Auto-apply on connected employer forms','employer-key':'Auto-apply requires an authorized employer connection'};
   const countLabel=(count,noun,plural=noun+'s')=>count+' '+(count===1?noun:plural);
   const states={running:'Running',complete:'Completed',failed:'Needs attention',interrupted:'Interrupted'};
   const stageLabels={search:'Finding vacancies',inbox:'Checking recruiter replies',applications:'Processing applications',report:'Preparing PDF',delivery:'Sending your PDF'};
@@ -27,9 +31,10 @@
     return (salary.min?format.format(salary.min)+' – ': 'Up to ')+format.format(salary.max)+' per '+salary.period;
   };
   let session=null, workspace=null, jobs=[], total=0, feed=null, nextOffset=null, error='', busy=false, toastTimer;
-  let jobRequest=0,workspaceRequest=0,refreshing=false,manualRun=false,installPrompt=null;
+  let jobRequest=0,workspaceRequest=0,sourceRequest=0,refreshing=false,manualRun=false,installPrompt=null;
+  let sourceDirectory=null,sourcesError='';
   let filter={q:'',place:'',remote:false,source:'all'}, tab='jobs', matching=false, firstSearch=0;
-  const activePage=()=>['automation','tracker','profile'].includes(location.hash.slice(1))?location.hash.slice(1):'jobs';
+  const activePage=()=>['sources','automation','tracker','profile'].includes(location.hash.slice(1))?location.hash.slice(1):'jobs';
 
   async function request(path,method='GET',value,extra={}) {
     const file=value instanceof File;
@@ -65,6 +70,28 @@
     catch(err){if(current!==jobRequest)return false;error=err.message;}
     if(show&&activePage()===page)render();
     return !error;
+  }
+  async function searchJobs() {
+    let sourceNotice='';
+    if(session?.signedIn&&session.indexedSearch&&/\p{L}/u.test(filter.q)&&!['employers','google'].includes(filter.source)) {
+      try {
+        const result=await request('/api/jobs/refresh-sources','POST',{q:filter.q,place:filter.place,source:filter.source});
+        if(result.limited)sourceNotice='The expanded search has run today. Showing available listings and saved leads.';
+        else if(result.unavailable.length)sourceNotice='Some sources are temporarily unavailable.';
+      }catch(err){sourceNotice=err.message;}
+    }
+    await findJobs();
+    if(sourceNotice)notify(sourceNotice);
+  }
+  async function loadSources() {
+    const current=++sourceRequest;
+    sourcesError='';
+    try {
+      const result=await request('/api/sources?'+new URLSearchParams({q:filter.q,place:filter.place}));
+      if(current!==sourceRequest)return;
+      sourceDirectory=result.platforms;
+    }catch(err){if(current===sourceRequest)sourcesError=err.message;}
+    if(current===sourceRequest&&activePage()==='sources')render();
   }
   async function refreshWorkspace(page) {
     const current=++workspaceRequest;
@@ -112,7 +139,7 @@
     <div class="browse-grid${matching?' match-results':''}"><div>
       <form class="filter" id="search">${field('Role or keyword','q',filter.q,'type="search" placeholder="e.g. data analyst" maxlength="80"')}${field('Location','place',filter.place,'type="search" placeholder="City or country" maxlength="65"')}
       <button class="button dark" type="submit">Find jobs</button>${select('Source','source',filter.source,sourceOptions)}<label class="check"><input type="checkbox" name="remote"${filter.remote?' checked':''}>Remote only</label></form>
-      <div class="job-tools"><div class="action-row"><button type="button" class="button" data-refresh-jobs>${matching?'Refresh my matches':'Refresh jobs'}</button>${google?`<a class="button subtle" href="${cleanUrl(google.url)}" target="_blank" rel="noopener noreferrer">Google Jobs ↗</a>`:''}</div>
+      <div class="job-tools"><div class="action-row"><button type="button" class="button" data-refresh-jobs>${matching?'Refresh my matches':'Refresh jobs'}</button><a class="button subtle" href="#sources">Job platforms</a>${google?`<a class="button subtle" href="${cleanUrl(google.url)}" target="_blank" rel="noopener noreferrer">Google Jobs ↗</a>`:''}</div>
       ${feed?.updated?`<small>Employer feeds checked ${esc(interviewDate(feed.updated))}</small>`:''}</div>
       ${sourceNote?`<p class="note source-note">${esc(sourceNote)}</p>`:''}
       ${workspace?.cvUpdated?`<div class="mode-switch" aria-label="Listing view"><button class="button ${matching?'':'dark'}" type="button" data-mode="all" aria-pressed="${!matching}">All listings</button><button class="button ${matching?'dark':''}" type="button" data-mode="match" aria-pressed="${matching}">My CV matches</button></div>`:''}
@@ -120,11 +147,18 @@
         `<div class="empty"><p>${error?esc(error):matching?'No CV matches from this source. Try all sources.':feed?'No openings match these filters.':'Checking live employer feeds…'}</p>${selectedPlatform&&selectedPlatform.id!=='google'?`<a class="button subtle" href="${cleanUrl(selectedPlatform.url)}" target="_blank" rel="noopener noreferrer">Open ${esc(selectedPlatform.name)} ↗</a>`:''}</div>`}
       ${!matching&&nextOffset!==null?`<div class="action-row"><button class="button" type="button" data-more>Load more jobs</button></div>`:''}
       ${feed?.stale?'<p class="note">Some feeds are temporarily unavailable. Recent cached roles may appear while they recover.</p>':''}
-    </div><aside><div class="panel workspace-note"><h2>${workspace?.cvUpdated?'Your job search':'Start with your CV'}</h2><p>${workspace?.cvUpdated?'Check the latest search run and control your daily schedule.':'Upload your CV to start matching roles and turn on daily search.'}</p><a class="button subtle" href="${workspace?.cvUpdated?'#automation':'#profile'}">${workspace?.cvUpdated?'Manage automation':'Upload my CV'}</a></div>
-    ${feed?.platformLinks?.length?`<div class="panel"><h2>Job platforms</h2><div class="provider-links">${feed.platformLinks.filter(source=>source.id!=='google').map(source=>`<a href="${cleanUrl(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.name)} <span aria-hidden="true">↗</span></a>`).join('')}</div></div>`:''}</aside></div></section>`;
+    </div><aside><div class="panel workspace-note"><h2>${workspace?.cvUpdated?'Your job search':'Start with your CV'}</h2><p>${workspace?.cvUpdated?'Check the latest search run and control your daily schedule.':'Upload your CV to start matching roles and turn on daily search.'}</p><a class="button subtle" href="${workspace?.cvUpdated?'#automation':'#profile'}">${workspace?.cvUpdated?'Manage automation':'Upload my CV'}</a></div></aside></div></section>`;
+  }
+  function sources() {
+    const heading='<div class="section-head"><div><h1>Job platforms</h1><p>Browse company openings, imported alerts and official job sites.</p></div><a class="button subtle" href="#jobs">Find jobs</a></div>';
+    if(!sourceDirectory)return `<section class="page">${heading}<div class="empty" role="status">${sourcesError?`${esc(sourcesError)} <button class="button" type="button" data-source-retry>Try again</button>`:'Loading job platforms…'}</div></section>`;
+    return `<section class="page">${heading}<ul class="source-grid">${sourceDirectory.map(source=>`<li class="panel">
+      <h2>${esc(source.name)}</h2><p>${esc(discoveryModes[source.discovery])}</p><p class="note">${esc(applicationModes[source.application])}</p>
+      <div class="action-row"><button class="button ${source.url?'':'dark'}" type="button" data-source-search="${esc(source.id)}">${source.discovery==='alerts'?'View imported leads':'Find listings'}</button>${source.url?`<a class="button subtle" href="${cleanUrl(source.url)}" target="_blank" rel="noopener noreferrer">Open ${esc(source.name)} <span aria-hidden="true">↗</span></a>`:''}</div>
+    </li>`).join('')}</ul><div class="action-row"><a class="button subtle" href="#profile">Set up alert imports</a><a class="button subtle" href="#automation">Manage automation</a></div></section>`;
   }
   function automation() {
-    const heading='<div class="section-head"><div><h1>Automation</h1><p>Run your job search now or let it run daily while the app is closed.</p></div></div>';
+    const heading='<div class="section-head"><div><h1>Automation</h1><p>Run your job search now or let it run daily while the app is closed.</p></div><a class="button subtle" href="#sources">Job platforms</a></div>';
     if(!session||session.signedIn&&!workspace)return `<section class="page">${heading}<div class="empty" role="status">Checking automation status…</div></section>`;
     if(!session.signedIn)return `<section class="page">${heading}<div class="panel workspace-note"><h2>Start with your CV</h2><p>Sign in and upload your CV to start matching roles and generating daily reports.</p>${signin('automation')}</div></section>`;
     const {runs,reports,hired,daily,cvUpdated,profile:savedPreferences,schedulerLastContact}=workspace;
@@ -238,7 +272,7 @@
     const heroLink=document.querySelector('#hero-profile');
     heroLink.href=workspace?.cvUpdated?'#tracker':'#profile';
     heroLink.firstChild.textContent=workspace?.cvUpdated?'Open my tracker ':'Upload my CV ';
-    content.innerHTML=tab==='automation'?automation():tab==='tracker'?tracker():tab==='profile'?profile():browse();
+    content.innerHTML=tab==='sources'?sources():tab==='automation'?automation():tab==='tracker'?tracker():tab==='profile'?profile():browse();
     const placement=document.querySelector('#indeed-placement'),frame=document.querySelector('#indeed-publisher');
     const role=matching?workspace?.searchRoles[0]||'':filter.q;
     const place=matching?workspace?.profile.locations[0]||'':filter.place;
@@ -285,6 +319,17 @@
     if(control.dataset.job)details(control.dataset.job);
     if(control.hasAttribute('data-close'))dialog.close();
     if(control.hasAttribute('data-install'))action(installApp,control);
+    if(control.hasAttribute('data-source-retry'))action(loadSources,control);
+    if(control.dataset.sourceSearch)action(async()=>{
+      const source=sourceDirectory?.find(item=>item.id===control.dataset.sourceSearch);
+      if(!source)return;
+      filter.source=source.id;
+      matching=false;
+      jobRequest++;
+      jobs=[];total=0;nextOffset=null;
+      location.hash='jobs';
+      await searchJobs();
+    },control);
     if(control.dataset.mode){matching=control.dataset.mode==='match';render();}
     if(control.hasAttribute('data-more'))action(()=>findJobs(true),control);
     if(control.hasAttribute('data-refresh-jobs'))action(async()=>{
@@ -341,16 +386,7 @@
     if(form.id==='search')action(async()=>{
       filter={q:data.get('q'),place:data.get('place'),remote:data.has('remote'),source:data.get('source')||'all'};
       matching=false;
-      let sourceNotice='';
-      if(session?.signedIn&&session.indexedSearch&&/\p{L}/u.test(filter.q)&&!['employers','google'].includes(filter.source)) {
-        try {
-          const refreshed=await request('/api/jobs/refresh-sources','POST',{q:filter.q,place:filter.place,source:filter.source});
-          if(refreshed.limited)sourceNotice='The expanded search has run today. Showing available listings and saved leads.';
-          else if(refreshed.unavailable.length)sourceNotice='Some sources are temporarily unavailable.';
-        }catch(err){sourceNotice=err.message;}
-      }
-      await findJobs();
-      if(sourceNotice)notify(sourceNotice);
+      await searchJobs();
     },submitter);
     if(form.id==='preferences')action(async()=>{
       const p=Object.fromEntries(data);p.currency=p.currency.toUpperCase();p.autoApply=data.has('autoApply');p.autoEmailApply=data.has('autoEmailApply');p.emailDigest=data.has('emailDigest');
@@ -382,17 +418,19 @@
   });
   window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPrompt=event;});
   window.addEventListener('appinstalled',()=>{installPrompt=null;document.querySelector('[data-install]').hidden=true;});
-  window.addEventListener('hashchange',()=>{if(location.hash==='#main')return;render();window.scrollTo(0,0);});
+  window.addEventListener('hashchange',()=>{if(location.hash==='#main')return;render();window.scrollTo(0,0);if(activePage()==='sources')loadSources();});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshVisible();});
   setInterval(refreshVisible,45000);
   render();
   findJobs();
+  if(activePage()==='sources')loadSources();
   request('/api/session').then(async result=>{
     session=result;
     await refreshWorkspace();
     if(workspace?.cvUpdated&&!filter.q&&!filter.place&&!filter.remote){
       matching=true;
       filter={...filter,q:workspace.searchRoles[0]||'',place:workspace.profile.locations[0]||''};
+      if(activePage()==='sources')loadSources();
       await findJobs();
     }
   }).catch(err=>{notify(err.message);render();});

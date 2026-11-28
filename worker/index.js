@@ -9,7 +9,7 @@ import icon512 from './icon-512.png';
 import { attachmentLimit, cvLimit, cvText, encryptCv, sealAttachment } from './cv.js';
 import { jobCatalog, clean } from './jobs.js';
 import { reportPdf } from './pdf.js';
-import { platformLinks, hasIndexedSearch, hasJooble, indexSearchSources, searchSources } from './platforms.js';
+import { platformDirectory, platformLinks, hasIndexedSearch, hasJooble, indexSearchSources, searchSources } from './platforms.js';
 import { beginGmail, completeGmail, disconnectGmail, gmailConfigured, recruitmentStatuses, revokeGmailToken, upcomingInterviews } from './gmail.js';
 import { authorizedBoards } from './submissions.js';
 import { emailApplicationRoutes } from './email-application.js';
@@ -153,6 +153,8 @@ async function route(request,env,ctx) {
   if(method==='GET'&&path==='/api/session')return asJson({signedIn:!!owner,dailyEnabled:!!(env.JH_CRON_TOKEN||env.JH_OPERATOR_EMAIL),
     gmailAvailable:gmailConfigured(env),applyAvailable:authorizedBoards(env).size>0,emailApplyAvailable:emailApplicationsAvailable(env),
     joobleAvailable:hasJooble(env),indexedSearch:hasIndexedSearch(env),indeedOrigin});
+  if(method==='GET'&&path==='/api/sources')return asJson({platforms:platformDirectory(url.searchParams.get('q'),url.searchParams.get('place'),{
+    indexed:hasIndexedSearch(env),indeed:!!indeedOrigin,authorizedForms:authorizedBoards(env).size>0})});
   if(method==='POST'&&path==='/mcp')return mcp(request,env,owner);
   if(method==='POST'&&path==='/api/internal/automation') {
     if(!await cronAuthorized(request.headers.get('Authorization'),env.JH_CRON_TOKEN))throw new FieldError('Scheduler authorization required.',401);

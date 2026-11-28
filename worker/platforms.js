@@ -3,11 +3,11 @@ import { suspicious } from './match.js';
 
 const platforms=[
   {name:'Google Jobs',domain:'www.google.com',path:'/search',query:(q,place)=>({q:[q,place,'jobs'].filter(Boolean).join(' '),ibp:'htl;jobs'}),senders:['google.com'],targets:['google.com'],listing:/^\/search$/i},
-  {name:'LinkedIn',domain:'www.linkedin.com',path:'/jobs/search/',query:(q,place)=>({keywords:q,location:place}),senders:['linkedin.com'],targets:['linkedin.com'],listing:/^\/(?:comm\/)?jobs\/view\/(?:[^/]+-)?\d+\/?$/i},
+  {name:'LinkedIn',domain:'www.linkedin.com',path:'/',senders:['linkedin.com'],targets:['linkedin.com'],listing:/^\/(?:comm\/)?jobs\/view\/(?:[^/]+-)?\d+\/?$/i},
   {name:'Indeed',domain:'www.indeed.com',path:'/jobs',query:(q,place)=>({q,l:place}),senders:['indeed.com','indeed.pk'],targets:['indeed.com','indeed.pk'],listing:/^\/(?:viewjob|rc\/clk)\/?$/i},
   {name:'Rozee.pk',domain:'www.rozee.pk',path:'/job/jsearch',senders:['rozee.pk'],targets:['rozee.pk'],listing:/\/(?:job\/(?!jsearch(?:\/|$)|search(?:\/|$))[^/]+|[^/]+-jobs-\d+)\/?$/i},
   {name:'Mustakbil',domain:'www.mustakbil.com',path:'/jobs/pakistan',query:q=>({keywords:q}),senders:['mustakbil.com'],targets:['mustakbil.com'],listing:/\/jobs\/job\/\d+/i},
-  {name:'Glassdoor',domain:'www.glassdoor.com',path:'/Job/jobs.htm',query:q=>({scKeyword:q}),senders:['glassdoor.com','glassdoor.co.uk'],targets:['glassdoor.com','glassdoor.co.uk'],listing:/^(?:\/job-listing\/[^/]+\/?|\/job\/index\.htm)$/i}
+  {name:'Glassdoor',domain:'www.glassdoor.com',path:'/',senders:['glassdoor.com','glassdoor.co.uk'],targets:['glassdoor.com','glassdoor.co.uk'],listing:/^(?:\/job-listing\/[^/]+\/?|\/job\/index\.htm)$/i}
 ];
 const hostMatches=(host,allowed)=>allowed.some(domain=>host===domain||host.endsWith('.'+domain));
 const entity=value=>String(value??'').replace(/&amp;/gi,'&').replace(/&#(?:38|x26);/gi,'&');
@@ -19,7 +19,7 @@ const employerFeeds=new Set(['greenhouse','lever','ashby','smartrecruiters']);
 
 export function jobSources(job) {
   const listed=String(job.source||'').split(' / ').map(sourceKey).filter(Boolean);
-  if(employerFeeds.has(job.source))listed.push('employers');
+  if(employerFeeds.has(job.source))listed.push('employers','career-sites');
   if(job.source==='Company career site')listed.push('career-sites');
   if(job.viaGoogleAlert)listed.push('google');
   return [...new Set(listed)];
@@ -33,6 +33,16 @@ export function platformLinks(query='',place='') {
     if(p.query)url.search=new URLSearchParams(p.query(role,location));
     return {id:sourceKey(p.name),name:p.name,url:url.href};
   });
+}
+
+export function platformDirectory(query,place,{indexed,indeed,authorizedForms}) {
+  const sources=platformLinks(query,place).map(source=>({
+    ...source,
+    discovery:source.id==='google'?'google':source.id==='indeed'&&indeed?'indeed':indexed?'indexed':'alerts',
+    application:source.id==='google'?'employer':source.id==='mustakbil'?'manual':'partner'
+  }));
+  return [...sources,{id:'career-sites',name:'Company career pages',url:null,discovery:'employer-feeds',
+    application:authorizedForms?'authorized-forms':'employer-key'}];
 }
 
 function urlFor(value) {

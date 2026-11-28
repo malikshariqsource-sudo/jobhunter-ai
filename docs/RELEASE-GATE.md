@@ -2,6 +2,8 @@
 
 The hosted application can provide public job discovery, private CV matches, a tracker and scheduled reports before external application integrations are approved. The checks below cover production activation of those integrations.
 
+The **Job platforms** screen shows discovery and automatic application availability for each source. The company career pages filter includes live employer feeds and imported links to individual company postings.
+
 ## Supported sources and applications
 
 | Source | Search or import | Application delivery |
