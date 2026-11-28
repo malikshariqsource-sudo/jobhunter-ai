@@ -2,7 +2,10 @@ import html from './index.html';
 import privacyHtml from './privacy.html';
 import css from './app.css';
 import browser from './app.browser';
+import manifest from './app.webmanifest';
 import heroImage from './career-workspace.jpg';
+import icon192 from './icon-192.png';
+import icon512 from './icon-512.png';
 import { attachmentLimit, cvLimit, cvText, encryptCv, sealAttachment } from './cv.js';
 import { jobCatalog, clean } from './jobs.js';
 import { reportPdf } from './pdf.js';
@@ -143,6 +146,9 @@ async function route(request,env,ctx) {
   if(method==='GET'&&path==='/privacy')return asset(privacyHtml,'text/html; charset=utf-8');
   if(method==='GET'&&path==='/app.css')return asset(css,'text/css; charset=utf-8');
   if(method==='GET'&&path==='/app.js')return asset(browser,'text/javascript; charset=utf-8');
+  if(method==='GET'&&path==='/app.webmanifest')return asset(manifest,'application/manifest+json; charset=utf-8');
+  if(method==='GET'&&path==='/icon-192.png')return asset(icon192,'image/png',{'Cache-Control':'public, max-age=86400'});
+  if(method==='GET'&&path==='/icon-512.png')return asset(icon512,'image/png',{'Cache-Control':'public, max-age=86400'});
   if(method==='GET'&&path==='/career-workspace.jpg')return asset(heroImage,'image/jpeg',{'Cache-Control':'public, max-age=86400'});
   if(method==='GET'&&path==='/api/session')return asJson({signedIn:!!owner,dailyEnabled:!!(env.JH_CRON_TOKEN||env.JH_OPERATOR_EMAIL),
     gmailAvailable:gmailConfigured(env),applyAvailable:authorizedBoards(env).size>0,emailApplyAvailable:emailApplicationsAvailable(env),

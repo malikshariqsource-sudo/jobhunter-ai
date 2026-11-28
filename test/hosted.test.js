@@ -50,6 +50,25 @@ function hit(env,path,{user,method='GET',data,contentType='application/json',fro
   return worker.fetch(new Request(origin+path,{method,headers,body:data===undefined?undefined:contentType==='application/json'?JSON.stringify(data):data}),env,ctx);
 }
 
+test('the public app links directly to automation and serves its standalone phone app assets',async()=>{
+  const homepage=await (await hit({},'/')).text();
+  assert.match(homepage,/<link rel="manifest" href="\/app\.webmanifest">/);
+  assert.equal((homepage.match(/href="#automation" data-page="automation"/g)||[]).length,2);
+  const manifest=await hit({},'/app.webmanifest');
+  assert.match(manifest.headers.get('content-type'),/^application\/manifest\+json/);
+  const install=await manifest.json();
+  assert.equal(install.display,'standalone');
+  assert.ok(install.shortcuts.some(shortcut=>shortcut.url==='/#automation'));
+  for(const size of [192,512]) {
+    const icon=install.icons.find(candidate=>candidate.sizes===`${size}x${size}`);
+    const response=await hit({},icon.src);
+    assert.equal(response.headers.get('content-type'),'image/png');
+    const dimensions=new DataView(await response.arrayBuffer());
+    assert.equal(dimensions.getUint32(16),size);
+    assert.equal(dimensions.getUint32(20),size);
+  }
+});
+
 test('public discovery and private CV matching, tracking and PDFs',async()=>{
   const {env,db}=await environment();
   assert.equal((await hit(env,'/api/workspace')).status,401);
