@@ -1,0 +1,25 @@
+name: Run JobHunter daily
+on:
+  schedule:
+    - cron: '0 16 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: jobhunter-cloud-daily
+  cancel-in-progress: false
+jobs:
+  run:
+    if: ${{ vars.JOBHUNTER_ORIGIN != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run daily cloud queue
+        env:
+          JOBHUNTER_ORIGIN: ${{ vars.JOBHUNTER_ORIGIN }}
+          JOBHUNTER_CRON_TOKEN: ${{ secrets.JOBHUNTER_CRON_TOKEN }}
+        run: node scripts/run-schedule.mjs

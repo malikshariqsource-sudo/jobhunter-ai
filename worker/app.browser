@@ -1,0 +1,346 @@
+(() => {
+  'use strict';
+  const content=document.querySelector('#content'), dialog=document.querySelector('#modal'), modal=document.querySelector('#modal-content');
+  const status=['saved','applied','phone_screen','interview','interview_cancelled','assessment','selection','offer','rejection','withdrawn'];
+  const labels={saved:'Saved',applied:'Applied',phone_screen:'Phone screen',interview:'Interview',interview_cancelled:'Interview canceled',
+    assessment:'Assessment',selection:'Selected or shortlisted',offer:'Offer',rejection:'Rejected',withdrawn:'Withdrawn',
+    received:'Application received',delivery:'Delivery issue',reply:'Reply'};
+  const importantReplies=new Set(['phone_screen','interview','interview_cancelled','assessment','selection','offer','rejection','delivery']);
+  const esc=s=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
+  const cleanUrl=value=>{try{const url=new URL(value);return url.protocol==='https:'?esc(url.href):'#';}catch{return '#';}};
+  const signUrl=page=>'/signin-with-chatgpt?return_to='+encodeURIComponent('/#'+page);
+  const signin=page=>`<a class="button dark" href="${signUrl(page)}" target="_top">Sign in with ChatGPT</a>`;
+  const list=value=>Array.isArray(value)?value.join(', '):'';
+  const readableDate=date=>date?new Intl.DateTimeFormat('en',{dateStyle:'medium',timeZone:'Asia/Karachi'}).format(new Date(date)):'';
+  const interviewDate=date=>new Date(date).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
+  const jobSymbol=company=>company.split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase();
+  const workplaceLabels={remote:'Remote',hybrid:'Hybrid',onsite:'On-site'};
+  const sourceNames={greenhouse:'Greenhouse',ashby:'Ashby',lever:'Lever',smartrecruiters:'SmartRecruiters'};
+  const countLabel=(count,noun,plural=noun+'s')=>count+' '+(count===1?noun:plural);
+  const states={running:'Running',complete:'Completed',failed:'Needs attention',interrupted:'Interrupted'};
+  const stageLabels={search:'Finding vacancies',inbox:'Checking recruiter replies',applications:'Processing applications',report:'Preparing PDF',delivery:'Sending your PDF'};
+  const reportDelivery={sending:'Delivery needs verification',sent:'PDF emailed',verify:'Delivery needs verification',review:'Email rejected',needs_connection:'Authorize Gmail sending'};
+  const salaryLabel=salary=>{
+    if(!salary)return '';
+    const format=new Intl.NumberFormat('en',{style:'currency',currency:salary.currency,maximumFractionDigits:0});
+    return (salary.min?format.format(salary.min)+' – ': 'Up to ')+format.format(salary.max)+' per '+salary.period;
+  };
+  let session=null, workspace=null, jobs=[], total=0, feed=null, nextOffset=null, error='', busy=false, toastTimer;
+  let jobRequest=0,workspaceRequest=0,refreshing=false;
+  let filter={q:'',place:'',remote:false,source:'all'}, tab='jobs', matching=false, firstSearch=0;
+  const activePage=()=>['tracker','profile'].includes(location.hash.slice(1))?location.hash.slice(1):'jobs';
+
+  async function request(path,method='GET',value,extra={}) {
+    const file=value instanceof File;
+    const response=await fetch(path,{method,headers:{...(value&&!file?{'Content-Type':'application/json'}:{}),...extra},
+      body:value?(file?value:JSON.stringify(value)):undefined});
+    const data=await response.json();
+    if(!response.ok) throw new Error(data.error||'Something went wrong. Try again.');
+    return data;
+  }
+  function notify(message) {
+    const notice=document.querySelector('#toast');
+    notice.hidden=false;notice.textContent=message;
+    clearTimeout(toastTimer);toastTimer=setTimeout(()=>{notice.hidden=true;},5000);
+  }
+  async function action(callback,button) {
+    if(busy)return;
+    busy=true;
+    if(button)button.disabled=true;
+    try{await callback();}catch(error){notify(error.message);}
+    finally {busy=false;if(button)button.disabled=false;}
+  }
+  async function findJobs(append=false,fresh=false,show=true) {
+    const current=++jobRequest,page=activePage();
+    const args=new URLSearchParams({q:filter.q,place:filter.place,remote:filter.remote?'1':'0',source:filter.source,offset:append?nextOffset:0,refresh:fresh?'1':'0'});
+    error='';
+    try{
+      const result=await request('/api/jobs?'+args);
+      if(current!==jobRequest)return false;
+      feed=result;
+      jobs=append?[...new Map([...jobs,...feed.jobs].map(job=>[job.id,job])).values()]:feed.jobs;
+      total=feed.total;nextOffset=feed.nextOffset;
+    }
+    catch(err){if(current!==jobRequest)return false;error=err.message;}
+    if(show&&activePage()===page)render();
+    return !error;
+  }
+  async function refreshWorkspace(page) {
+    const current=++workspaceRequest;
+    if(session?.signedIn) {
+      const result=await request('/api/workspace');
+      if(current!==workspaceRequest)return;
+      workspace=result;
+    }
+    if(!page||activePage()===page)render();
+  }
+  async function refreshVisible() {
+    const page=activePage();
+    if(document.hidden||busy||refreshing||dialog.open||page==='profile'||document.activeElement?.matches('#search input,#search select,.tracking'))return;
+    if(page==='jobs'&&!matching&&jobs.length>30)return;
+    refreshing=true;
+    try {
+      if(page==='jobs')await findJobs(false,false,!matching);
+      if(page==='tracker'||matching)await refreshWorkspace(page);
+    }catch{}finally{refreshing=false;}
+  }
+  function followUpload(after,checks=10) {
+    clearTimeout(firstSearch);
+    if(checks<1)return;
+    firstSearch=setTimeout(async()=>{
+      if(activePage()!=='jobs'||!matching)return;
+      try {
+        await refreshWorkspace();
+        if(workspace.runs.some(run=>run.trigger==='upload'&&Date.parse(run.started_at)>=after&&['complete','failed'].includes(run.status)))return;
+        followUpload(after,checks-1);
+      } catch {}
+    },2500);
+  }
+  const field=(title,name,value='',attrs='')=>`<label class="field"><span>${title}</span><input name="${name}" value="${esc(value)}" ${attrs}></label>`;
+  const select=(title,name,current,values)=>`<label class="field"><span>${title}</span><select name="${name}">${values.map(([value,label])=>`<option value="${value}"${value===current?' selected':''}>${label}</option>`).join('')}</select></label>`;
+  const lock=(page,heading,body)=>`<section class="page"><div class="panel workspace-note"><h2>${heading}</h2><p>${body}</p>${signin(page)}</div></section>`;
+  function browse() {
+    const active=matching&&!!workspace?.cvUpdated?workspace.matches.filter(job=>filter.source==='all'||job.sources?.includes(filter.source)):jobs;
+    const sourceOptions=feed?.sources||[['all','All sources']];
+    const selectedPlatform=feed?.platformLinks?.find(source=>source.id===filter.source);
+    const google=feed?.platformLinks?.find(source=>source.id==='google');
+    const sourceNote=filter.source==='google'?'Google leads come from connected Gmail alerts. Use Google Jobs to see its current listings.':
+      selectedPlatform&&!session?.indexedSearch&&!(filter.source==='indeed'&&session?.indeedOrigin)?'Open this platform for live results. Connected Gmail alerts can add listings here.':'';
+    const headline=matching?'Your CV matches':'Explore job openings';
+    return `<section class="page"><div class="section-head"><div><h2>${headline}</h2><p>${matching&&workspace?.searchRoles.length?'Target roles · '+esc(list(workspace.searchRoles)):'Search employer listings by role and location.'}</p></div>${matching||feed?`<span class="right">${matching?countLabel(active.length,'match','matches'):countLabel(total,'result')}</span>`:''}</div>
+    <div class="browse-grid${matching?' match-results':''}"><div>
+      <form class="filter" id="search">${field('Role or keyword','q',filter.q,'type="search" placeholder="e.g. data analyst" maxlength="80"')}${field('Location','place',filter.place,'type="search" placeholder="City or country" maxlength="65"')}
+      <button class="button dark" type="submit">Find jobs</button>${select('Source','source',filter.source,sourceOptions)}<label class="check"><input type="checkbox" name="remote"${filter.remote?' checked':''}>Remote only</label></form>
+      <div class="job-tools"><div class="action-row"><button type="button" class="button" data-refresh-jobs>${matching?'Refresh my matches':'Refresh jobs'}</button>${google?`<a class="button subtle" href="${cleanUrl(google.url)}" target="_blank" rel="noopener noreferrer">Google Jobs ↗</a>`:''}</div>
+      ${feed?.updated?`<small>Employer feeds checked ${esc(interviewDate(feed.updated))}</small>`:''}</div>
+      ${sourceNote?`<p class="note source-note">${esc(sourceNote)}</p>`:''}
+      ${workspace?.cvUpdated?`<div class="mode-switch" aria-label="Listing view"><button class="button ${matching?'':'dark'}" type="button" data-mode="all" aria-pressed="${!matching}">All listings</button><button class="button ${matching?'dark':''}" type="button" data-mode="match" aria-pressed="${matching}">My CV matches</button></div>`:''}
+      ${active.length?`<ul class="job-list discover-list">${active.map(job=>`<li><button type="button" class="job-open job-row" data-job="${esc(job.id)}"><span class="symbol" aria-hidden="true">${esc(jobSymbol(job.company))}</span><span><strong>${esc(job.title)}</strong><small>${esc(job.company)} · ${esc(job.location||'Location on listing')}</small><small>${esc(sourceNames[job.source]||job.source)}${job.viaGoogleAlert?' · Google alert':job.discovery?' · '+esc(job.discovery):''}${job.publish?' · '+esc(readableDate(job.publish)):''}${job.stale?' · Cached':''}</small></span><span class="job-aside">${job.score!==undefined?`<span class="badge">${job.score}% match</span>`:`<span class="badge neutral">${workplaceLabels[job.workplace]||(job.verified?'View role':'Check listing')}</span>`}</span></button></li>`).join('')}</ul>`:
+        `<div class="empty"><p>${error?esc(error):matching?'No CV matches from this source. Try all sources.':feed?'No openings match these filters.':'Checking live employer feeds…'}</p>${selectedPlatform&&selectedPlatform.id!=='google'?`<a class="button subtle" href="${cleanUrl(selectedPlatform.url)}" target="_blank" rel="noopener noreferrer">Open ${esc(selectedPlatform.name)} ↗</a>`:''}</div>`}
+      ${!matching&&nextOffset!==null?`<div class="action-row"><button class="button" type="button" data-more>Load more jobs</button></div>`:''}
+      ${feed?.stale?'<p class="note">Some feeds are temporarily unavailable. Recent cached roles may appear while they recover.</p>':''}
+    </div><aside><div class="panel workspace-note"><h2>${workspace?.cvUpdated?'Your job search':'Start with your CV'}</h2><p>${workspace?.cvUpdated?'Review activity, applications and recruiter replies in your tracker.':'Upload your CV to start matching roles and turn on daily search.'}</p><a class="button subtle" href="${workspace?.cvUpdated?'#tracker':'#profile'}">${workspace?.cvUpdated?'Open my tracker':'Upload my CV'}</a></div>
+    ${feed?.platformLinks?.length?`<div class="panel"><h2>Job platforms</h2><div class="provider-links">${feed.platformLinks.filter(source=>source.id!=='google').map(source=>`<a href="${cleanUrl(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.name)} <span aria-hidden="true">↗</span></a>`).join('')}</div></div>`:''}</aside></div></section>`;
+  }
+  function tracker() {
+    if(!session?.signedIn)return lock('tracker','Open your private tracker','Sign in to see applications, recruiter replies and daily reports.');
+    if(!workspace)return '<section class="page"><div class="empty">Opening your workspace…</div></section>';
+    const {saved,reports,day,runs,inbox,reviews,upcomingInterviews}=workspace;
+    const latest=runs[0], previous=runs.find(run=>run.status==='complete');
+    const summary=previous?.summary;
+    const sent=saved.filter(item=>item.applied_at).length;
+    const todayImportant=inbox.filter(item=>importantReplies.has(item.category)&&readableDate(item.received_at)===readableDate(day+'T00:00:00+05:00')).length;
+    const queueFresh=workspace.schedulerLastContact&&Date.now()-Date.parse(workspace.schedulerLastContact)<36*3600000;
+    const scheduleText=workspace.hired?'Your reports and application history are available below.':!session.dailyEnabled?'The publisher has not configured the daily schedule.':
+      !workspace.daily?'Enable daily automation to run with this page closed.':queueFresh?'Daily runs are scheduled for 9:00 PM Pakistan time.':
+        workspace.schedulerLastContact?'The hosted scheduler has not checked in recently.':'Waiting for the first check-in from the hosted scheduler.';
+    const automationLabel=workspace.hired?'Search ended':latest?.status==='running'?'Running':workspace.daily?(queueFresh?'Daily search active':'Daily search enabled'):'Paused';
+    const steps=[
+      ['search','Search & match',summary?`${countLabel(summary.discovered,'opening')} · ${countLabel(summary.matches,'match','matches')}`:'Waiting for results'],
+      ['inbox','Recruiter replies',summary?`${summary.newReplies} found on last run`:'Waiting for results'],
+      ['applications','Applications',summary?`${summary.sent} sent${summary.emailed?' · '+summary.emailed+' emailed':''}`:'Waiting for results'],
+      ['delivery','Daily PDF',reports[0]?(reportDelivery[reports[0].email_status]||'Ready to download'):'Waiting for results']
+    ];
+    const currentStage=latest?.status==='running'?(latest.summary.stage==='report'?'delivery':latest.summary.stage):null;
+    const runLabel=trigger=>({'manual':'Run now','scheduled':'Daily schedule','upload':'CV upload','email setup':'Email setup'})[trigger]||trigger;
+    return `<section class="page"><div class="section-head"><div><h2>My tracker</h2><p>Applications, replies and your daily report in one place.</p></div></div>
+      <section class="panel tracker-automation" id="automation-panel">
+        <div class="panel-head"><div><h2>Automation</h2><p>${esc(scheduleText)}</p></div><span class="badge ${workspace.daily&&queueFresh?'active':'neutral'}">${automationLabel}</span></div>
+        ${workspace.schedulerLastContact?`<p class="note">Last scheduler check <time datetime="${esc(workspace.schedulerLastContact)}">${esc(interviewDate(workspace.schedulerLastContact))}</time></p>`:''}
+        ${workspace.daily&&(workspace.profile.autoApply||workspace.profile.autoEmailApply)?'<p class="note">Eligible applications continue until you pause or confirm you’ve been hired.</p>':''}
+        <ol class="automation-steps">${steps.map(([stage,title,value])=>`<li${currentStage===stage?' aria-current="step"':''}><strong>${title}</strong><small>${esc(currentStage===stage?'In progress':value)}</small></li>`).join('')}</ol>
+        ${latest?.status==='running'?`<p class="note" role="status">${esc(stageLabels[latest.summary.stage]||'Starting automation')}…</p>`:latest?.status==='failed'?`<p class="note" role="alert">${esc(latest.summary.error||'The last run needs review.')}</p>`:''}
+        <div class="action-row">${workspace.hired?'<button class="button dark" type="button" data-daily>Resume job search</button>':`<button class="button dark" type="button" data-run ${latest?.status==='running'?'disabled':''}>Run now</button><button class="button" type="button" data-daily>${workspace.daily?'Pause daily automation':'Enable daily automation'}</button>${workspace.cvUpdated?'<button class="button" type="button" data-hired>I’ve been hired</button>':''}`}</div>
+        ${runs.length?`<details class="details-panel"><summary>Recent runs</summary><ul class="job-list section-pad">${runs.slice(0,5).map(run=>`<li class="job-row tracking-row"><div><strong>${esc(states[run.status]||run.status)} · ${esc(runLabel(run.trigger))}</strong><small>${esc(readableDate(run.completed_at||run.started_at))}${run.summary.matches!==undefined?' · '+run.summary.matches+' matches · '+run.summary.sent+' sent · '+run.summary.newReplies+' replies':''}</small>${(run.summary.notes||[]).map(note=>`<small>${esc(note)}</small>`).join('')}</div></li>`).join('')}</ul></details>`:''}
+      </section>
+      <div class="summary"><figure><strong>${saved.length}</strong><figcaption>Tracked roles</figcaption></figure><figure><strong>${sent}</strong><figcaption>Applications sent</figcaption></figure><figure><strong>${inbox.length}</strong><figcaption>Recent recruiter replies</figcaption></figure></div>
+      <div class="split">
+      ${reviews.length?`<section class="panel wide"><div class="panel-head"><h2>Action needed</h2><span class="badge attention">${reviews.length} to review</span></div><ul class="job-list section-pad">${reviews.map(review=>`<li class="job-row tracking-row"><div><strong>${esc(review.title)}</strong><small>${esc(review.company)} · ${esc(review.reason)}</small>${review.delivery==='verify'||review.delivery==='sending'?'':`<small><a href="${cleanUrl(review.url)}" rel="noopener noreferrer" target="_blank">Open employer listing ↗</a></small>`}</div></li>`).join('')}</ul></section>`:''}
+      <section class="panel"><h2>Applications</h2>${saved.length?`<ul class="job-list section-pad">${saved.map(job=>`<li class="job-row tracking-row"><div><strong>${esc(job.title)}</strong><small>${esc(job.company)} · <a target="_blank" rel="noopener noreferrer" href="${cleanUrl(job.url)}">Employer listing ↗</a></small>${job.channel==='email'?`<small>CV emailed to ${esc(job.recipient)}</small>`:''}</div><select class="tracking" aria-label="Status for ${esc(job.title)}" data-track="${esc(job.job_id)}">${status.map(s=>`<option value="${s}"${s===job.status?' selected':''}>${labels[s]}</option>`).join('')}</select></li>`).join('')}</ul>`:'<p>Saved roles and submitted applications appear here.</p><div class="action-row"><a class="button subtle" href="#jobs">Explore job openings</a></div>'}</section>
+      <section class="panel"><h2>Daily PDF reports</h2><p>Applications, recruiter replies and next actions.</p>
+      ${reports[0]?`<div class="action-row"><a class="button dark" href="/api/report.pdf?day=${esc(reports[0].day)}">Download latest PDF</a>${reports[0].email_status?`<span class="badge ${reports[0].email_status==='sent'?'active':'attention'}">${esc(reportDelivery[reports[0].email_status]||'PDF available')}</span>`:''}</div>`:''}
+      <details class="details-panel" ${reports.length?'':'open'}><summary>Choose a report date</summary><form id="report" class="report-tools">${field('Report date','day',day,`type="date" max="${esc(day)}" required`)}<button class="button ${reports.length?'':'dark'}" type="submit">Download PDF</button></form></details></section>
+      ${upcomingInterviews?.length?`<section class="panel wide"><h2>Upcoming interviews</h2><ul class="job-list section-pad">${upcomingInterviews.map(mail=>`<li class="job-row tracking-row"><div><strong>${esc(mail.subject)}</strong><small>${esc(mail.sender)}</small><small>${esc(interviewDate(mail.interview_at))}</small></div><span class="badge">${esc(labels[mail.category])}</span></li>`).join('')}</ul></section>`:''}
+      <section class="panel wide"><div class="panel-head"><h2>Recruiter inbox</h2>${todayImportant?`<span class="badge attention">${todayImportant} to review today</span>`:''}</div>${inbox.length?`<ul class="job-list section-pad">${inbox.map(mail=>`<li class="job-row tracking-row"><div><strong>${esc(mail.subject)}</strong><small>${esc(mail.sender)} · ${esc(readableDate(mail.received_at))}${mail.interview_at?' · '+esc(interviewDate(mail.interview_at)):''}</small></div><span class="badge">${esc(labels[mail.category]||mail.category)}</span></li>`).join('')}</ul>`:'<p>Replies from tracked email applications and your Gmail label appear here.</p>'}</section>
+      </div></section>`;
+  }
+  function profile() {
+    if(!session?.signedIn)return lock('profile','Match jobs with your CV','Sign in to build a private profile you can open from any device.');
+    if(!workspace)return '<section class="page"><div class="empty">Opening your profile…</div></section>';
+    const p=workspace.profile;
+    const starting=!workspace.cvUpdated&&!workspace.hired;
+    const canSend=session.applyAvailable||session.emailApplyAvailable;
+    return `<section class="page"><div class="section-head"><div><h2>My profile</h2></div></div><div class="profile-layout">
+      <section class="panel wide cv-panel"><div class="panel-head"><h2>Your CV</h2>${workspace.cvUpdated?'<span class="badge active">CV saved</span>':''}</div><p>${workspace.cvUpdated?'Last uploaded '+esc(readableDate(workspace.cvUpdated))+'.':'Choose a text-readable PDF, DOCX, or TXT file up to 3 MB.'}</p>
+      ${starting?'<p>Uploading starts the search and enables daily matching. You can pause it in My tracker.</p>':''}
+      <form id="cv"><label class="field"><span>Choose CV</span><input type="file" name="cv" accept=".pdf,.docx,.txt" required></label>${canSend?`<label class="check section-pad"><input type="checkbox" name="retain"${workspace.cvRetained?' checked':''}>Keep an encrypted attachment for authorized applications (up to 650 KB).</label>`:''}<div class="action-row"><button type="submit" class="button dark">${starting?'Upload CV and start search':'Upload and refresh matches'}</button>${workspace.cvUpdated?'<button type="button" class="button" id="remove-cv">Remove CV</button>':''}</div></form></section>
+      <section class="panel"><h2>Job preferences</h2><form id="preferences"><div class="fields">
+      ${field('First name','first',p.first,'autocomplete="given-name"')}${field('Last name','last',p.last,'autocomplete="family-name"')}
+      ${field('Target roles','roles',list(p.roles),'placeholder="e.g. data analyst"')}${field('Preferred locations','locations',list(p.locations),'placeholder="e.g. Lahore, Remote"')}
+      ${select('Work arrangement','workplace',p.workplace,[['any','Any'],['remote','Remote'],['hybrid','Hybrid'],['onsite','On-site']])}</div>
+      <details class="advanced"><summary>Advanced preferences</summary><div class="fields">
+      ${field('Skills to prioritize','skills',list(p.skills),'placeholder="e.g. SQL, Excel"')}
+      ${field('Minimum salary','salary',p.salary||'','type="number" min="0" step="1"')}${field('Currency code','currency',p.currency,'maxlength="3" pattern="[A-Za-z]{3}"')}
+      ${select('Salary period','period',p.period,[['year','Per year'],['month','Per month'],['hour','Per hour']])}
+      ${field('Contact phone','phone',p.phone||'','type="tel" autocomplete="tel"')}
+      ${field('Gmail label','gmailLabel',p.gmailLabel||'JobHunter','maxlength="80"')}
+      ${canSend?field('Daily application limit','dailyCap',p.dailyCap||3,'type="number" min="1" max="5"'):''}</div></details>
+      <fieldset class="application-settings"><legend>Automatic applications</legend>
+      <label class="check"><input type="checkbox" name="autoApply"${session.applyAvailable?'':' disabled'}${p.autoApply?' checked':''}>Submit to authorized employer forms</label>
+      ${session.applyAvailable?'':'<p class="note">Requires an employer-authorized application connection.</p>'}
+      <label class="check"><input type="checkbox" name="autoEmailApply"${session.emailApplyAvailable?'':' disabled'}${p.autoEmailApply?' checked':''}>Email my CV to HR when the vacancy asks for it</label>
+      <p class="note">${!session.emailApplyAvailable?'Requires publisher Gmail setup and approved employer addresses.':!workspace.gmailSender?'Allow Gmail sending and keep an encrypted CV attachment to start.':'JobHunter uses your Gmail and sends only to an approved address listed by the employer.'}</p></fieldset>
+      <label class="check section-pad"><input type="checkbox" name="emailDigest"${session.gmailAvailable?'':' disabled'}${p.emailDigest?' checked':''}>Email my daily PDF and important recruiter updates to my connected Gmail.</label>
+      <div class="action-row"><button type="submit" class="button dark">Save preferences</button></div></form></section>
+      <aside class="profile-rail"><section class="panel"><div class="panel-head"><h2>Gmail</h2>${workspace.gmailConnected?'<span class="badge active">Connected</span>':''}</div>
+      ${workspace.gmailSender?`<p>Authorized sender ${esc(workspace.gmailSender)}.</p>`:''}
+      ${session.gmailAvailable?`<p>Read access lets JobHunter check your selected recruitment label and replies to applications it sends. It saves recruiter details, dates and outcomes in your workspace and reports.</p>
+      ${!workspace.gmailSender?'<p>Sending permission is separate. It lets JobHunter email your CV to an approved hiring address or send your PDF to your Gmail when you enable either feature.</p>':''}
+      <p><a href="/privacy">How JobHunter uses Gmail data</a></p>`:'<p>The publisher must configure Gmail.</p>'}
+      ${session.gmailAvailable||workspace.gmailConnected?`<div class="action-row">${session.gmailAvailable&&!workspace.gmailSender?'<button class="button dark" type="button" data-gmail="send">Allow Gmail sending</button>':''}<button class="button" type="button" data-gmail="${workspace.gmailConnected?'disconnect':'connect'}">${workspace.gmailConnected?'Disconnect Gmail':'Connect Gmail for alerts'}</button></div>`:''}</section>
+      <section class="panel workspace-note"><h2>Daily search</h2><p>${workspace.hired?'Search ended.':workspace.daily?'Daily search is enabled.':'Search runs when you enable automation in the tracker.'}</p><a class="button subtle" href="#tracker">Manage automation</a></section>
+      <section class="panel"><h2>Workspace data</h2><p>Remove your CV, preferences, imported mail, application history and reports.</p><button type="button" class="button" id="delete-workspace">Delete my workspace</button></section></aside></div></section>`;
+  }
+  function render() {
+    tab=activePage();
+    document.querySelector('#hero').hidden=tab!=='jobs';
+    document.querySelectorAll('[data-page]').forEach(link=>{if(link.dataset.page===tab)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});
+    const auth=document.querySelector('#auth');
+    auth.href=session?.signedIn?'/signout-with-chatgpt?return_to=%2F':signUrl(tab);
+    auth.textContent=session?.signedIn?'Sign out':'Sign in';
+    if(feed) {
+      document.querySelector('#hero-count').textContent=feed.liveCount;
+      document.querySelector('#hero-source').textContent=feed.available+' employer feeds';
+    }
+    const heroLink=document.querySelector('#hero-profile');
+    heroLink.href=workspace?.cvUpdated?'#tracker':'#profile';
+    heroLink.firstChild.textContent=workspace?.cvUpdated?'Open my tracker ':'Upload my CV ';
+    content.innerHTML=tab==='tracker'?tracker():tab==='profile'?profile():browse();
+    const placement=document.querySelector('#indeed-placement'),frame=document.querySelector('#indeed-publisher');
+    const role=matching?workspace?.searchRoles[0]||'':filter.q;
+    const place=matching?workspace?.profile.locations[0]||'':filter.place;
+    placement.hidden=tab!=='jobs'||!session?.indeedOrigin||(!role&&!place)||!['all','indeed'].includes(filter.source);
+    if(!placement.hidden) {
+      const direct=new URL(session.indeedOrigin);
+      direct.search=new URLSearchParams({q:role,l:place});
+      if(frame.getAttribute('src')!==direct.href)frame.src=direct.href;
+    }
+  }
+  function details(id) {
+    const job=workspace?.matches?.find(j=>j.id===id)||jobs.find(j=>j.id===id);
+    if(!job)return;
+    modal.innerHTML=`<article class="drawer-body"><div class="drawer-head"><div><p class="drawer-meta">${esc(job.company)} · ${esc(job.location||'Location on listing')}</p><h2>${esc(job.title)}</h2></div><button type="button" class="button" data-close>Close</button></div>
+      ${job.score!==undefined?`<p class="status-tag">${job.score}% match${job.matched?.length?' · '+esc(job.matched.slice(0,7).join(', ')):''}</p>`:''}
+      ${job.data?.salary?`<p class="drawer-meta">${esc(salaryLabel(job.data.salary))}</p>`:''}
+      <p>${esc(job.description||'View the employer listing for full details.')}</p>
+      ${job.letter?`<label class="field"><span>Cover letter draft</span><textarea readonly>${esc(job.letter)}</textarea></label>`:''}
+      ${!job.verified?'<p class="note">'+esc(job.viaGoogleAlert?'Found in a Google alert.':job.discovery||'Imported listing.')+' Confirm availability and requirements on the listing.</p>':''}
+      <div class="action-row"><a href="${cleanUrl(job.url)}" class="button dark" target="_blank" rel="noopener noreferrer">${job.verified?'Open employer listing':'Open job listing'} ↗</a>
+      ${session?.signedIn?`<button class="button" type="button" data-save="${esc(job.id)}">Save to tracker</button>`:signin('tracker')}</div></article>`;
+    dialog.showModal();
+  }
+  function confirmWorkspaceDeletion() {
+    modal.innerHTML=`<article class="drawer-body"><div class="drawer-head"><h2>Delete your workspace</h2><button type="button" class="button" data-close>Cancel</button></div>
+      <p>This stops daily automation and permanently removes your JobHunter data, including your CV, imported mail and reports.</p>
+      <form id="delete-workspace-form">${field('Type DELETE to confirm','confirmation','','required autocomplete="off" maxlength="6"')}<div class="action-row"><button type="submit" class="button dark">Delete permanently</button></div></form></article>`;
+    dialog.showModal();
+  }
+  function track(id,value){return request('/api/applications','POST',{id,status:value});}
+
+  document.addEventListener('click',event=>{
+    const control=event.target.closest('button');if(!control)return;
+    if(control.dataset.job)details(control.dataset.job);
+    if(control.hasAttribute('data-close'))dialog.close();
+    if(control.dataset.mode){matching=control.dataset.mode==='match';render();}
+    if(control.hasAttribute('data-more'))action(()=>findJobs(true),control);
+    if(control.hasAttribute('data-refresh-jobs'))action(async()=>{
+      const ok=await findJobs(false,true,!matching);
+      if(matching)await refreshWorkspace();
+      notify(ok?(matching?'CV matches refreshed.':'Job listings refreshed.'):(error||'Unable to refresh jobs.'));
+    },control);
+    if(control.id==='delete-workspace')confirmWorkspaceDeletion();
+    if(control.hasAttribute('data-run'))action(async()=>{
+      const statusPoll=setInterval(()=>{if(activePage()==='tracker')refreshWorkspace().catch(()=>{});},3500);
+      let result;
+      try{result=await request('/api/automation/run','POST',{});}finally{clearInterval(statusPoll);}
+      await refreshWorkspace();
+      notify(result.status==='skipped'?'An automation run is already active.':result.status==='paused'?'Resume the job search to run it again.':`${result.matches} matches · ${result.sent} applications · PDF ready.`);
+    },control);
+    if(control.hasAttribute('data-daily'))action(async()=>{
+      const enabled=!workspace.daily;await request('/api/automation/control','POST',{enabled});await refreshWorkspace();
+      notify(enabled?'Daily automation enabled.':'Daily automation paused.');
+    },control);
+    if(control.hasAttribute('data-hired'))action(async()=>{
+      await request('/api/automation/control','POST',{hired:true});await refreshWorkspace();notify('Job search ended.');
+    },control);
+    if(['connect','send'].includes(control.dataset.gmail))action(async()=>{
+      const result=await request('/api/gmail/connect','POST',{send:control.dataset.gmail==='send'});window.location.assign(result.authorizationUrl);
+    },control);
+    if(control.dataset.gmail==='disconnect')action(async()=>{
+      const result=await request('/api/gmail/disconnect','POST',{});await refreshWorkspace();
+      notify(result.revoked?'Gmail disconnected.':'Saved access removed. You can revoke the grant in Google Account settings.');
+    },control);
+    if(control.id==='remove-cv')action(async()=>{await request('/api/cv','DELETE');await refreshWorkspace();notify('CV removed.');},control);
+    if(control.dataset.save)action(async()=>{await track(control.dataset.save,'saved');dialog.close();await refreshWorkspace();notify('Saved to your tracker.');},control);
+  });
+  document.addEventListener('change',event=>{
+    const element=event.target;
+    if(element.dataset.track)action(async()=>{await track(element.dataset.track,element.value);await refreshWorkspace();notify('Application status saved.');},element);
+  });
+  document.addEventListener('submit',event=>{
+    const {target:form,submitter}=event;
+    if(!['search','preferences','cv','report','delete-workspace-form'].includes(form.id))return;
+    event.preventDefault();
+    const data=new FormData(form);
+    if(form.id==='search')action(async()=>{
+      filter={q:data.get('q'),place:data.get('place'),remote:data.has('remote'),source:data.get('source')||'all'};
+      matching=false;
+      let sourceNotice='';
+      if(session?.signedIn&&session.indexedSearch&&/\p{L}/u.test(filter.q)&&!['employers','google'].includes(filter.source)) {
+        try {
+          const refreshed=await request('/api/jobs/refresh-sources','POST',{q:filter.q,place:filter.place,source:filter.source});
+          if(refreshed.limited)sourceNotice='The expanded search has run today. Showing available listings and saved leads.';
+          else if(refreshed.unavailable.length)sourceNotice='Some sources are temporarily unavailable.';
+        }catch(err){sourceNotice=err.message;}
+      }
+      await findJobs();
+      if(sourceNotice)notify(sourceNotice);
+    },submitter);
+    if(form.id==='preferences')action(async()=>{
+      const p=Object.fromEntries(data);p.currency=p.currency.toUpperCase();p.autoApply=data.has('autoApply');p.autoEmailApply=data.has('autoEmailApply');p.emailDigest=data.has('emailDigest');
+      await request('/api/profile','POST',p);await refreshWorkspace();notify('Preferences saved.');
+    },submitter);
+    if(form.id==='cv') action(async()=>{
+      const file=data.get('cv');
+      if(!file?.size||file.size>3*1024*1024)throw new Error('Choose a CV under 3 MB.');
+      const starting=!workspace.cvUpdated&&!workspace.hired,after=Date.now()-1000;
+      const result=await request('/api/cv','POST',file,{'X-Filename':encodeURIComponent(file.name),...(starting?{'X-Start-Daily':'yes'}:{}),...(data.has('retain')?{'X-Keep-CV-Attachment':'yes'}:{})});
+      filter.source='all';matching=true;location.hash='jobs';await refreshWorkspace();
+      if(workspace.searchRoles.length){filter={...filter,q:workspace.searchRoles[0],place:workspace.profile.locations[0]||''};await findJobs();}
+      if(result.running)followUpload(after);
+      notify(result.running?'CV saved. Search started.':'CV saved. Your matches are ready.');
+    },submitter);
+    if(form.id==='report'){const date=String(data.get('day'));location.assign('/api/report.pdf?day='+encodeURIComponent(date));}
+    if(form.id==='delete-workspace-form')action(async()=>{
+      const result=await request('/api/workspace','DELETE',{confirmation:data.get('confirmation')});
+      dialog.close();
+      filter={q:'',place:'',remote:false,source:'all'};matching=false;
+      await refreshWorkspace();await findJobs();
+      notify(result.gmailRevoked?'Workspace deleted.':'Workspace deleted. You can revoke your Gmail grant in Google Account settings.');
+    },submitter);
+  });
+  window.addEventListener('hashchange',()=>{if(location.hash==='#main')return;render();window.scrollTo(0,0);});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshVisible();});
+  setInterval(refreshVisible,45000);
+  render();
+  findJobs();
+  request('/api/session').then(async result=>{
+    session=result;
+    await refreshWorkspace();
+    if(workspace?.cvUpdated&&!filter.q&&!filter.place&&!filter.remote){
+      matching=true;
+      filter={...filter,q:workspace.searchRoles[0]||'',place:workspace.profile.locations[0]||''};
+      await findJobs();
+    }
+  }).catch(err=>{notify(err.message);render();});
+})();

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f5ef">
+  <meta name="description" content="Find live jobs, compare them with your CV, track applications and download reports.">
+  <title>JobHunter AI by Crownix Technologies</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="top-inner">
+      <a class="logo" href="#jobs" aria-label="JobHunter AI job search"><span class="logo-mark" aria-hidden="true">JH</span><span><strong>JobHunter AI</strong><small>Crownix Technologies</small></span></a>
+      <nav class="desktop-nav" aria-label="Workspace"><a href="#jobs" data-page="jobs">Find jobs</a><a href="#tracker" data-page="tracker">My tracker</a><a href="#profile" data-page="profile">My profile</a></nav>
+      <a class="button sign" id="auth" href="/signin-with-chatgpt?return_to=%2F" target="_top">Sign in</a>
+    </div>
+  </header>
+  <main class="frame" id="main">
+    <section class="hero" id="hero">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span> Live employer listings</p>
+        <h1>Find work <em>worth<br class="hero-break"> pursuing.</em></h1>
+        <p>Find open roles and let JobHunter search, match and track opportunities for you.</p>
+        <a class="button primary" href="#profile" id="hero-profile">Upload my CV <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="hero-info" aria-label="Job feed information">
+        <strong id="hero-count">—</strong><div><span class="hero-stat-label">Employer listings</span><span id="hero-source">Checking feeds</span></div>
+      </div>
+    </section>
+    <section id="content"></section>
+    <section class="panel section-pad" id="indeed-placement" aria-label="Indeed search results" hidden>
+      <iframe id="indeed-publisher" title="Indeed search results" loading="lazy" referrerpolicy="origin"
+        sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
+    </section>
+    <footer><span>JobHunter AI · Crownix Technologies</span><a href="/privacy">Privacy policy</a></footer>
+  </main>
+  <nav class="mobile-nav" aria-label="Mobile workspace"><a href="#jobs" data-page="jobs">Find jobs</a><a href="#tracker" data-page="tracker">My tracker</a><a href="#profile" data-page="profile">My profile</a></nav>
+  <dialog id="modal"><div id="modal-content"></div></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

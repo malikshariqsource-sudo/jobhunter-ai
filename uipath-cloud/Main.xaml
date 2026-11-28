@@ -1,0 +1,24 @@
+<Activity x:Class="Main" xmlns="http://schemas.microsoft.com/netfx/2009/xaml/activities"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:scg="clr-namespace:System.Collections.Generic;assembly=mscorlib"
+  xmlns:ui="http://schemas.uipath.com/workflow/activities">
+  <TextExpression.NamespacesForImplementation>
+    <scg:List x:TypeArguments="x:String"><x:String>System</x:String><x:String>System.Activities</x:String><x:String>UiPath.Core.Activities</x:String></scg:List>
+  </TextExpression.NamespacesForImplementation>
+  <TextExpression.ReferencesForImplementation>
+    <scg:List x:TypeArguments="AssemblyReference">
+      <AssemblyReference>System.Activities</AssemblyReference><AssemblyReference>System.Runtime</AssemblyReference>
+      <AssemblyReference>System.Net.Http</AssemblyReference><AssemblyReference>System.Text.Json</AssemblyReference>
+      <AssemblyReference>System.Diagnostics.Process</AssemblyReference><AssemblyReference>System</AssemblyReference>
+      <AssemblyReference>mscorlib</AssemblyReference><AssemblyReference>Microsoft.VisualBasic</AssemblyReference>
+      <AssemblyReference>UiPath.System.Activities</AssemblyReference>
+    </scg:List>
+  </TextExpression.ReferencesForImplementation>
+  <Sequence DisplayName="Run the hosted JobHunter schedule">
+    <Sequence.Variables><Variable x:TypeArguments="x:String" Name="result" /></Sequence.Variables>
+    <ui:InvokeCode DisplayName="Process the authorized cloud queue" Language="VBNet" Code="Dim configured As String = System.Environment.GetEnvironmentVariable(&quot;JOBHUNTER_ORIGIN&quot;)&#xA;Dim secret As String = System.Environment.GetEnvironmentVariable(&quot;JOBHUNTER_CRON_TOKEN&quot;)&#xA;Dim origin As System.Uri = Nothing&#xA;If Not System.Uri.TryCreate(configured, System.UriKind.Absolute, origin) OrElse origin.Scheme &lt;&gt; &quot;https&quot; OrElse&#xA;   origin.AbsolutePath &lt;&gt; &quot;/&quot; OrElse Not String.IsNullOrEmpty(origin.UserInfo) OrElse Not String.IsNullOrEmpty(origin.Query) OrElse&#xA;   Not String.IsNullOrEmpty(origin.Fragment) OrElse String.IsNullOrWhiteSpace(secret) OrElse secret.Length &lt; 32 Then&#xA;    Throw New System.InvalidOperationException(&quot;Configure the hosted origin and scheduler secret on the robot.&quot;)&#xA;End If&#xA;Dim endpoint As New System.Uri(origin, &quot;/api/internal/automation&quot;)&#xA;Dim processed As Integer = 0&#xA;Dim failures As Integer = 0&#xA;Dim remaining As Boolean = True&#xA;Dim timer As System.Diagnostics.Stopwatch = System.Diagnostics.Stopwatch.StartNew()&#xA;Using handler As New System.Net.Http.HttpClientHandler()&#xA;    handler.AllowAutoRedirect = False&#xA;    Using client As New System.Net.Http.HttpClient(handler)&#xA;        client.Timeout = System.TimeSpan.FromSeconds(150)&#xA;        client.DefaultRequestHeaders.Authorization = New System.Net.Http.Headers.AuthenticationHeaderValue(&quot;Bearer&quot;, secret)&#xA;        For i As Integer = 1 To 150&#xA;            If timer.Elapsed.TotalMinutes &gt; 20 Then Exit For&#xA;            Using message As New System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, endpoint)&#xA;                Using response As System.Net.Http.HttpResponseMessage = client.SendAsync(message).GetAwaiter().GetResult()&#xA;                    If Not response.IsSuccessStatusCode Then&#xA;                        Throw New System.InvalidOperationException(&quot;JobHunter scheduler returned HTTP &quot; &amp; CInt(response.StatusCode).ToString() &amp; &quot;.&quot;)&#xA;                    End If&#xA;                    Using result As System.Text.Json.JsonDocument = System.Text.Json.JsonDocument.Parse(response.Content.ReadAsStringAsync().GetAwaiter().GetResult())&#xA;                        processed += result.RootElement.GetProperty(&quot;processed&quot;).GetInt32()&#xA;                        failures += result.RootElement.GetProperty(&quot;failed&quot;).GetInt32()&#xA;                        remaining = result.RootElement.GetProperty(&quot;remaining&quot;).GetBoolean()&#xA;                    End Using&#xA;                End Using&#xA;            End Using&#xA;            If Not remaining Then Exit For&#xA;        Next&#xA;    End Using&#xA;End Using&#xA;If remaining OrElse failures &gt; 0 Then&#xA;    Throw New System.InvalidOperationException(&quot;The hosted queue needs review. Completed: &quot; &amp; processed.ToString() &amp; &quot;. Failed attempts: &quot; &amp; failures.ToString() &amp; &quot;.&quot;)&#xA;End If&#xA;out_Result = &quot;Hosted JobHunter runs completed: &quot; &amp; processed.ToString()&#xA;">
+      <ui:InvokeCode.Arguments><OutArgument x:TypeArguments="x:String" x:Key="out_Result">[result]</OutArgument></ui:InvokeCode.Arguments>
+    </ui:InvokeCode>
+    <ui:LogMessage DisplayName="Log aggregate run outcome" Level="Info" Message="[result]" />
+  </Sequence>
+</Activity>

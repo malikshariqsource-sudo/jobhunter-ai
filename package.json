@@ -1,0 +1,16 @@
+{
+  "name": "jobhunter-ai-cloud",
+  "version": "1.0.0",
+  "description": "Hosted JobHunter AI workspace for mobile browsers",
+  "scripts": {
+    "test": "node --test",
+    "build": "node build.mjs"
+  },
+  "type": "module",
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "fflate": "0.8.3",
+    "unpdf": "2.2.3"
+  },
+  "private": true
+}
