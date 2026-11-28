@@ -40,6 +40,6 @@ The public privacy policy is at `/privacy`. **My profile → Delete my workspace
 
 ## GitHub
 
-Upload the source ZIP contents to a repository you control. The included verification workflow builds and tests the Worker on pushes and pull requests. Host the backend on a Worker host with a private D1 binding and trusted sign-in. The daily GitHub Actions workflow is available when a publisher sets `JOBHUNTER_ORIGIN` and `JOBHUNTER_CRON_TOKEN`. Keep one active daily schedule for a deployed workspace.
+Upload the source ZIP contents to a repository you control. The included verification workflow builds and tests the Worker on pushes and pull requests. Use the [Cloudflare deployment guide](docs/CLOUDFLARE.md) for a standalone Worker with private D1 storage and Google sign-in. The daily GitHub Actions workflow runs when a publisher sets `JOBHUNTER_ORIGIN` and `JOBHUNTER_CRON_TOKEN`. Keep one active daily schedule for a deployed workspace.
 
 To publish the project page, open **Settings → Pages** in GitHub. Select **Deploy from a branch** and choose the default branch and **/docs**. The project page opens the live JobHunter app. Sign-in, CV storage, scheduling and PDFs run on the Worker host.

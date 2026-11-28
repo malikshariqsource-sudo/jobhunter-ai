@@ -8,8 +8,8 @@
   const importantReplies=new Set(['phone_screen','interview','interview_cancelled','assessment','selection','offer','rejection','delivery']);
   const esc=s=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
   const cleanUrl=value=>{try{const url=new URL(value);return url.protocol==='https:'?esc(url.href):'#';}catch{return '#';}};
-  const signUrl=page=>'/signin-with-chatgpt?return_to='+encodeURIComponent('/#'+page);
-  const signin=page=>`<a class="button dark" href="${signUrl(page)}" target="_top">Sign in with ChatGPT</a>`;
+  const signUrl=page=>'/auth/sign-in?return_to='+encodeURIComponent('/#'+page);
+  const signin=page=>`<a class="button dark" href="${signUrl(page)}" target="_top">Sign in</a>`;
   const list=value=>Array.isArray(value)?value.join(', '):'';
   const readableDate=date=>date?new Intl.DateTimeFormat('en',{dateStyle:'medium',timeZone:'Asia/Karachi'}).format(new Date(date)):'';
   const interviewDate=date=>new Date(date).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
@@ -263,8 +263,9 @@
     document.querySelector('#hero').hidden=tab!=='jobs';
     document.querySelectorAll('[data-page]').forEach(link=>{if(link.dataset.page===tab)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});
     const auth=document.querySelector('#auth');
-    auth.href=session?.signedIn?'/signout-with-chatgpt?return_to=%2F':signUrl(tab);
-    auth.textContent=session?.signedIn?'Sign out':'Sign in';
+    auth.href=signUrl(tab);
+    auth.hidden=!!session?.signedIn;
+    document.querySelector('#signout').hidden=!session?.signedIn;
     if(feed) {
       document.querySelector('#hero-count').textContent=feed.liveCount;
       document.querySelector('#hero-source').textContent=feed.available+' employer feeds';

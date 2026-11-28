@@ -20,7 +20,8 @@
     <div class="top-inner">
       <a class="logo" href="#jobs" aria-label="JobHunter AI job search"><span class="logo-mark" aria-hidden="true">JH</span><span><strong>JobHunter AI</strong><small>Crownix Technologies</small></span></a>
       <nav class="desktop-nav" aria-label="Workspace"><a href="#jobs" data-page="jobs">Find jobs</a><a href="#automation" data-page="automation">Automation</a><a href="#tracker" data-page="tracker">My tracker</a><a href="#profile" data-page="profile">My profile</a></nav>
-      <a class="button sign" id="auth" href="/signin-with-chatgpt?return_to=%2F" target="_top">Sign in</a>
+      <a class="button sign" id="auth" href="/auth/sign-in" target="_top">Sign in</a>
+      <form id="signout" action="/auth/sign-out" method="post" target="_top" hidden><button class="button sign" type="submit">Sign out</button></form>
     </div>
   </header>
   <main class="frame" id="main">

@@ -3,7 +3,9 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
 import { zipSync } from 'fflate';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import worker from '../dist/server/index.js';
+import standalone from '../dist/cloudflare/index.js';
 import { cvText, encryptCv } from '../worker/cv.js';
 import { reportPdf } from '../worker/pdf.js';
 import { alertJobs, platformLinks } from '../worker/platforms.js';
@@ -24,6 +26,7 @@ async function environment() {
   db.exec(await readFile(new URL('../drizzle/0003_email_applications.sql',import.meta.url),'utf8'));
   db.exec(await readFile(new URL('../drizzle/0004_daily_delivery.sql',import.meta.url),'utf8'));
   db.exec(await readFile(new URL('../drizzle/0005_google_alert_feed.sql',import.meta.url),'utf8'));
+  db.exec(await readFile(new URL('../drizzle/0006_web_auth.sql',import.meta.url),'utf8'));
   const binding={prepare(sql){return call([]);function call(values){return {
     bind:(...params)=>call(params),all:async()=>({results:db.prepare(sql).all(...values)}),
     first:async()=>db.prepare(sql).get(...values),run:async()=>{
@@ -49,6 +52,99 @@ function hit(env,path,{user,method='GET',data,contentType='application/json',fro
   if(contentType==='text/plain')headers['X-Filename']='sample.txt';
   return worker.fetch(new Request(origin+path,{method,headers,body:data===undefined?undefined:contentType==='application/json'?JSON.stringify(data):data}),env,ctx);
 }
+
+test('Cloudflare signs in with Google and rejects spoofing, replay and cross-site sign-out',async t=>{
+  const {env,db}=await environment();
+  Object.assign(env,{JH_PUBLIC_ORIGIN:origin,JH_LOGIN_CLIENT_ID:'jobhunter-login.example',JH_LOGIN_CLIENT_SECRET:'controlled-test-secret'});
+  const app=(path,options)=>standalone.fetch(new Request(origin+path,options),env);
+  const forged={'oai-authenticated-user-id':'other','oai-authenticated-user-email':'other@example.test'};
+  assert.equal((await app('/api/workspace',{headers:forged})).status,401);
+  assert.doesNotMatch(await (await app('/')).text(),/chatgpt/i);
+  assert.equal((await app('/auth/sign-in')).status,303);
+  assert.equal((await standalone.fetch(new Request('https://wrong.example/auth/sign-in'),env)).status,503);
+
+  const {privateKey,publicKey}=await generateKeyPair('RS256',{extractable:true});
+  const signingKey={...await exportJWK(publicKey),kid:'test-signing-key',alg:'RS256'};
+  let responseIdentity;
+  let remoteCalls=0;
+  const liveFetch=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=liveFetch;});
+  globalThis.fetch=async (input,options)=>{
+    const url=String(input);
+    if(url==='https://www.googleapis.com/oauth2/v3/certs')return Response.json({keys:[signingKey]});
+    if(url==='https://oauth2.googleapis.com/token') {
+      remoteCalls++;
+      assert.equal(options.body.get('client_secret'),env.JH_LOGIN_CLIENT_SECRET);
+      assert.equal(options.body.get('redirect_uri'),origin+'/auth/google/callback');
+      assert.match(options.body.get('code_verifier'),/^[A-Za-z0-9_-]{43}$/);
+      const idToken=await new SignJWT(responseIdentity.claims).setProtectedHeader({alg:'RS256',kid:signingKey.kid})
+        .setIssuer('https://accounts.google.com').setAudience(responseIdentity.audience).setIssuedAt().setExpirationTime('2m').sign(privateKey);
+      return Response.json({id_token:idToken});
+    }
+    throw new Error(`Unexpected network call in Cloudflare authentication test: ${url}`);
+  };
+  async function start(returnTo) {
+    const response=await app('/auth/sign-in?return_to='+encodeURIComponent(returnTo));
+    assert.equal(response.status,303);
+    const authorize=new URL(response.headers.get('Location'));
+    assert.equal(authorize.origin,'https://accounts.google.com');
+    assert.equal(authorize.searchParams.get('scope'),'openid email');
+    assert.equal(authorize.searchParams.get('code_challenge_method'),'S256');
+    assert.match(authorize.searchParams.get('code_challenge'),/^[A-Za-z0-9_-]{43}$/);
+    const cookie=response.headers.getSetCookie()[0];
+    assert.match(cookie,/^__Host-jh_login=.*; HttpOnly; Secure; SameSite=Lax$/);
+    return {cookie:cookie.split(';')[0],nonce:authorize.searchParams.get('nonce'),
+      callback:'/auth/google/callback?code=fixture&state='+authorize.searchParams.get('state')};
+  }
+  function loginAs(attempt,sub,email,audience=env.JH_LOGIN_CLIENT_ID,verified=true) {
+    responseIdentity={claims:{nonce:attempt.nonce,sub,email,email_verified:verified},audience};
+    return app(attempt.callback,{headers:{Cookie:attempt.cookie}});
+  }
+
+  const attempt=await start('/#automation');
+  assert.equal((await app(attempt.callback)).status,400);
+  assert.equal(remoteCalls,0);
+  const loggedIn=await loginAs(attempt,'first-account','candidate@example.test');
+  assert.equal(loggedIn.status,303);
+  assert.equal(loggedIn.headers.get('Location'),'/#automation');
+  const sessionHeader=loggedIn.headers.getSetCookie().find(value=>value.startsWith('__Host-jh_session='));
+  assert.match(sessionHeader,/^__Host-jh_session=.*; HttpOnly; Secure; SameSite=Lax$/);
+  const session=sessionHeader.split(';')[0];
+  assert.equal((await loginAs(attempt,'first-account','candidate@example.test')).status,400);
+  assert.equal(remoteCalls,1);
+
+  const otherAttempt=await start('https://unrelated.example/path');
+  const second=await loginAs(otherAttempt,'second-account','second@example.test');
+  assert.equal(second.headers.get('Location'),'/#jobs');
+  const secondSession=second.headers.getSetCookie().find(value=>value.startsWith('__Host-jh_session=')).split(';')[0];
+  assert.equal((await loginAs(await start('/#jobs'),'bad-client','bad@example.test','wrong-client')).status,400);
+  assert.equal((await loginAs(await start('/#jobs'),'unverified','bad@example.test',env.JH_LOGIN_CLIENT_ID,false)).status,400);
+  const activeHeaders={...forged,Cookie:session,Origin:origin};
+  const uploaded=await app('/api/cv',{method:'POST',headers:{...activeHeaders,'X-Filename':'sample.txt','Content-Type':'text/plain'},body:fixture});
+  assert.equal(uploaded.status,200);
+  assert.ok((await (await app('/api/workspace',{headers:activeHeaders})).json()).cvUpdated);
+  assert.equal((await (await app('/api/workspace',{headers:{Cookie:secondSession}})).json()).cvUpdated,null);
+  assert.equal(db.prepare('SELECT owner FROM profiles').get().owner,'google:first-account');
+  assert.ok(db.prepare('SELECT token_hash FROM web_sessions').all().every(row=>!session.includes(row.token_hash)));
+  assert.equal((await app('/api/internal/automation',{method:'POST',headers:activeHeaders})).status,401);
+  assert.equal((await app('/api/internal/automation',{method:'POST',headers:{Authorization:`Bearer ${env.JH_CRON_TOKEN}`}})).status,200);
+
+  assert.equal((await app('/auth/sign-out',{method:'POST',headers:{...activeHeaders,Origin:'https://unrelated.example'}})).status,403);
+  assert.equal((await app('/api/workspace',{headers:activeHeaders})).status,200);
+  assert.equal((await app('/auth/sign-out',{method:'POST',headers:activeHeaders})).status,303);
+  assert.equal((await app('/api/workspace',{headers:activeHeaders})).status,401);
+  db.prepare('UPDATE web_sessions SET expires_at=? WHERE owner=?').run(Date.now()-1000,'google:second-account');
+  assert.equal((await app('/api/workspace',{headers:{Cookie:secondSession}})).status,401);
+});
+
+test('the Sites authentication bridge keeps its existing identity and restricts return paths',async()=>{
+  const signIn=await hit({},'/auth/sign-in?return_to=%2F%23sources');
+  assert.equal(signIn.headers.get('Location'),'/signin-with-chatgpt?return_to=%2F%23sources');
+  const offsite=await hit({},'/auth/sign-in?return_to=https%3A%2F%2Fother.example');
+  assert.equal(offsite.headers.get('Location'),'/signin-with-chatgpt?return_to=%2F%23jobs');
+  assert.equal((await hit({},'/auth/sign-out',{method:'POST',from:'https://elsewhere.test'})).status,403);
+  assert.equal((await hit({},'/auth/sign-out',{method:'POST'})).headers.get('Location'),'/signout-with-chatgpt?return_to=%2F');
+});
 
 test('the public app links directly to automation and serves its standalone phone app assets',async()=>{
   const homepage=await (await hit({},'/')).text();

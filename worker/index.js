@@ -15,6 +15,7 @@ import { authorizedBoards } from './submissions.js';
 import { emailApplicationRoutes } from './email-application.js';
 import { googleFeedUrl, removeGoogleFeed, saveGoogleFeed, syncGoogleFeed } from './google-alert-feed.js';
 import { indeedPublisher, indeedPublisherPage } from './indeed.js';
+import { authReturnTo } from './web-auth.js';
 import { applicationRows, basePreferences, context, day, linkedJobs, mergeJobs, profile, refreshIndexedJobs, reportSummary, reviewRows, runAccount, runDaily, stamp } from './pipeline.js';
 
 const headers = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
@@ -141,6 +142,14 @@ async function route(request,env,ctx) {
   const indeedOrigin=indeed&&url.origin===indeed.main?indeed.origin:null;
   const email=request.headers.get('oai-authenticated-user-email');
   const owner=email?request.headers.get('oai-authenticated-user-id'):null;
+  if(method==='GET'&&path==='/auth/sign-in') {
+    const next=authReturnTo(url.searchParams.get('return_to'));
+    return new Response(null,{status:303,headers:{...headers,Location:'/signin-with-chatgpt?return_to='+encodeURIComponent(next)}});
+  }
+  if(method==='POST'&&path==='/auth/sign-out') {
+    if(request.headers.get('Origin')!==url.origin)throw new FieldError('Open JobHunter to sign out.',403);
+    return new Response(null,{status:303,headers:{...headers,Location:'/signout-with-chatgpt?return_to=%2F'}});
+  }
   if(method==='GET'&&path==='/')return asset(html,'text/html; charset=utf-8',indeedOrigin?
     {'Content-Security-Policy':headers['Content-Security-Policy']+'; frame-src '+indeedOrigin}:{});
   if(method==='GET'&&path==='/privacy')return asset(privacyHtml,'text/html; charset=utf-8');

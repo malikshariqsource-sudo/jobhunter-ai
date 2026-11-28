@@ -3,3 +3,5 @@ dist/
 .env*
 .sites-runtime/
 *.sqlite*
+.wrangler/
+wrangler.jsonc
