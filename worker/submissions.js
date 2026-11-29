@@ -48,7 +48,7 @@ function destinationOf(job) {
 
 async function prepareGreenhouse({board,id},key,preference,cv,attachment,letter) {
   const url=`https://boards-api.greenhouse.io/v1/boards/${board}/jobs/${id}`;
-  const response=await fetch(url+'?questions=true',{redirect:'error',signal:AbortSignal.timeout(6000)});
+  const response=await fetch(url+'?questions=true',{redirect:'manual',signal:AbortSignal.timeout(6000)});
   if(!response.ok)return null;
   const form=ownForm(await response.json(),preference,cv,attachment,letter);
   return form?{url,headers:{Authorization:'Basic '+btoa(key+':')},form}:null;
@@ -123,7 +123,7 @@ export async function submitApplications(env,owner,p,run,date,matches,cv,prefere
     try {
       if(emailRoute)({status,receipt,threadId}=await sendGmailMessage(grant.accessToken,raw));
       else {
-        const response=await fetch(prepared.url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(11000),headers:prepared.headers,body:prepared.form});
+        const response=await fetch(prepared.url,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(11000),headers:prepared.headers,body:prepared.form});
         const body=await response.json().catch(()=>null);
         ({status,receipt}=ashby?ashbyOutcome(response,body):greenhouseOutcome(response,body));
       }

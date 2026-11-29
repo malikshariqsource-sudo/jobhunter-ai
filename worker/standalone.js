@@ -108,7 +108,7 @@ async function finishLogin(request, url, env) {
   let signedIdentity;
   try {
     const token = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20000),
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(20000),
       headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         grant_type: 'authorization_code', code, code_verifier: claim.verifier,
@@ -130,8 +130,9 @@ async function finishLogin(request, url, env) {
       if (reply?.error === 'invalid_request' || reply?.error === 'unsupported_grant_type') {
         return failedLogin('google_token_request_rejected', 503, 'Google rejected the sign-in request. Contact JobHunter support.', claim.return_to);
       }
-      // Only log the HTTP status, never token responses, request bodies, or Google credentials.
-      console.warn('JobHunter token endpoint returned an error', { status: token.status });
+      // Log only a whitelisted OAuth error code, never token responses, request bodies, or Google credentials.
+      const oauthError = typeof reply?.error === 'string' && /^[a-z_]{1,40}$/.test(reply.error) ? reply.error : 'unrecognised';
+      console.warn('JobHunter token endpoint returned an error', { status: token.status, error: oauthError });
       return failedLogin('google_exchange_error', 503, 'Google could not complete sign-in. Start a fresh attempt.', claim.return_to);
     }
     signedIdentity = reply?.id_token;
@@ -139,6 +140,12 @@ async function finishLogin(request, url, env) {
       return failedLogin('google_no_identity', 503, 'Google did not return a usable sign-in response. Try again shortly.', claim.return_to);
     }
   } catch (error) {
+    // Log only the error class and a whitelisted network phrase; never URLs, headers, bodies or credentials.
+    const errorClass = typeof error?.name === 'string' && /^[A-Za-z]{1,30}$/.test(error.name) ? error.name : 'unknown';
+    const rawMessage = typeof error?.message === 'string' ? error.message : '';
+    const safeMessage = /^(failed to fetch|fetch failed|request aborted|the operation was aborted|network|redirect|invalid)/i.test(rawMessage)
+      ? rawMessage.slice(0, 80) : 'suppressed';
+    console.warn('JobHunter Google token exchange threw', { errorClass, safeMessage });
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
       return failedLogin('google_token_timeout', 503, 'Google sign-in timed out. Start a fresh sign-in.', claim.return_to);
     }

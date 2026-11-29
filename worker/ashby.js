@@ -19,7 +19,7 @@ export function ashbyDestination(job) {
 export async function prepareAshby({board,id},key,preference,attachment) {
   if(!attachment)return null;
   const auth={Authorization:'Basic '+btoa(key+':'),Accept:'application/json; version=1'};
-  const response=await fetch(origin+'/jobPosting.info',{method:'POST',redirect:'error',signal:AbortSignal.timeout(6000),
+  const response=await fetch(origin+'/jobPosting.info',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(6000),
     headers:{...auth,'Content-Type':'application/json'},body:JSON.stringify({jobPostingId:id,includeUnpublishedJobPostings:false})});
   if(!response.ok)return null;
   const body=await response.json(), posting=body.results;

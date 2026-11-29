@@ -166,7 +166,7 @@ export async function indexedJobs(env,preference,source='all') {
       const url=new URL('https://api.search.brave.com/res/v1/web/search');
       const qualifier=provider===company?'jobs careers apply':'jobs site:'+provider.targets[0];
       url.search=new URLSearchParams({q:[role,location,qualifier].filter(Boolean).join(' '),count:provider===company?'15':'8',freshness:'pm',text_decorations:'false',spellcheck:'false'});
-      const response=await fetch(url,{headers:{Accept:'application/json','X-Subscription-Token':env.JH_INDEX_SEARCH_KEY},redirect:'error',signal:AbortSignal.timeout(6000)});
+      const response=await fetch(url,{headers:{Accept:'application/json','X-Subscription-Token':env.JH_INDEX_SEARCH_KEY},redirect:'manual',signal:AbortSignal.timeout(6000)});
       if(!response.ok)throw new Error();
       const data=await response.json();
       const entries=[];
@@ -189,7 +189,7 @@ export async function indexedJobs(env,preference,source='all') {
 export async function syndicatedJobs(env,preference) {
   const keywords=clean(preference.roles?.[0],80);
   if(!keywords||!hasJooble(env))return [];
-  const response=await fetch(`https://${env.JH_JOOBLE_HOST}/api/${encodeURIComponent(env.JH_JOOBLE_KEY)}`,{method:'POST',redirect:'error',signal:AbortSignal.timeout(7000),
+  const response=await fetch(`https://${env.JH_JOOBLE_HOST}/api/${encodeURIComponent(env.JH_JOOBLE_KEY)}`,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(7000),
     headers:{'Content-Type':'application/json'},body:JSON.stringify({keywords,location:clean(preference.locations?.[0],70),page:'1',ResultOnPage:25})});
   if(!response.ok)throw new Error('The licensed Jooble search was unavailable.');
   const data=await response.json();

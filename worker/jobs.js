@@ -78,7 +78,7 @@ async function readFeed([kind,board,company]) {
   if(kind==='smartrecruiters') {
     if(!Array.isArray(result?.content))throw new Error('Unsupported listing format.');
     const rows=await Promise.allSettled(result.content.slice(0,5).filter(item=>/^\d{1,24}$/.test(item?.id)).map(async item=>{
-      const details=await fetch(smartBase+'/'+item.id,{redirect:'error',headers:{Accept:'application/json'},signal:AbortSignal.timeout(5500)});
+      const details=await fetch(smartBase+'/'+item.id,{redirect:'manual',headers:{Accept:'application/json'},signal:AbortSignal.timeout(5500)});
       if(!details.ok)throw new Error('Posting details were unavailable.');
       const full=await details.json(),location=full.location||item.location||{};
       const sections=full.jobAd?.sections;
