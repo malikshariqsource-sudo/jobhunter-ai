@@ -1,0 +1,35 @@
+name: Deploy JobHunter on Cloudflare
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: jobhunter-cloudflare-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - name: Deploy the verified worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.JOBHUNTER_CLOUDFLARE_DEPLOY_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.JOBHUNTER_CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo 'Configure the Cloudflare deploy secret and account variable before running this workflow.' >&2
+            exit 1
+          fi
+          npx --yes wrangler@4.169.0 deploy --config wrangler.jsonc
+      - name: Verify JobHunter at the public address
+        run: curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors --output /dev/null https://jobhunter-ai.malikshariqsource.workers.dev/api/sources
