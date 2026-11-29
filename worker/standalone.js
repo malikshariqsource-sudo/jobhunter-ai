@@ -51,7 +51,7 @@ function loginProblem(status, message, returnTo = '/#jobs') {
 function failedLogin(reason, status, message, returnTo) {
   // Log only fixed reason codes. Callback URLs, authorization codes and identities are private.
   console.warn('JobHunter Google sign-in did not complete', { reason });
-  return loginProblem(status, message, returnTo);
+  return loginProblem(status, `${message} (Reference: ${reason})`, returnTo);
 }
 
 function authConfigured(env, url) {
