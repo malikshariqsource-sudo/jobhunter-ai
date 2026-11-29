@@ -1,0 +1,19 @@
+{
+  "name": "jobhunter-ai",
+  "main": "dist/cloudflare/index.js",
+  "compatibility_date": "2026-11-28",
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "build": {
+    "command": "npm run build"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "jobhunter-ai",
+      "database_id": "d05f8a5c-960b-474c-915f-bfa9a92f016a",
+      "migrations_dir": "drizzle"
+    }
+  ]
+}
