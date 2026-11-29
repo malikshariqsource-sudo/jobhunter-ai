@@ -159,7 +159,7 @@ async function route(request,env,ctx) {
   if(method==='GET'&&path==='/icon-192.png')return asset(icon192,'image/png',{'Cache-Control':'public, max-age=86400'});
   if(method==='GET'&&path==='/icon-512.png')return asset(icon512,'image/png',{'Cache-Control':'public, max-age=86400'});
   if(method==='GET'&&path==='/career-workspace.jpg')return asset(heroImage,'image/jpeg',{'Cache-Control':'public, max-age=86400'});
-  if(method==='GET'&&path==='/api/session')return asJson({signedIn:!!owner,dailyEnabled:!!(env.JH_CRON_TOKEN||env.JH_OPERATOR_EMAIL),
+  if(method==='GET'&&path==='/api/session')return asJson({signedIn:!!owner,dailyEnabled:!!(env.JH_CRON_TOKEN||env.JH_OPERATOR_EMAIL||env.JH_CLOUDFLARE_CRON==='1'),
     gmailAvailable:gmailConfigured(env),applyAvailable:authorizedBoards(env).size>0,emailApplyAvailable:emailApplicationsAvailable(env),
     joobleAvailable:hasJooble(env),indexedSearch:hasIndexedSearch(env),indeedOrigin});
   if(method==='GET'&&path==='/api/sources')return asJson({platforms:platformDirectory(url.searchParams.get('q'),url.searchParams.get('place'),{

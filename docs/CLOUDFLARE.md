@@ -1,6 +1,6 @@
 # Deploy JobHunter from GitHub to Cloudflare Workers
 
-The Cloudflare build serves the mobile dashboard, APIs, and PDF downloads from one origin. It verifies Google sign-in with the `openid` and `email` scopes. Each applicant workspace uses the verified Google subject as its account identifier. Daily processing uses the existing authenticated scheduler endpoint.
+The Cloudflare build serves the mobile dashboard, APIs, and PDF downloads from one origin. It verifies Google sign-in with the `openid` and `email` scopes. Each applicant workspace uses the verified Google subject as its account identifier. A Cloudflare Cron Trigger starts nightly processing at 9 PM Pakistan time.
 
 ## Provision the Worker and its database
 
@@ -22,7 +22,7 @@ The Cloudflare build serves the mobile dashboard, APIs, and PDF downloads from o
 
 - Create a Google OAuth **Web application** client for basic sign-in. Use a separate Google project from the restricted Gmail integration. Register the exact public origin followed by `/auth/google/callback`. Store the client ID and secret in the Worker as `JH_LOGIN_CLIENT_ID` and `JH_LOGIN_CLIENT_SECRET`. [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)
 - Set `JH_CV_KEY` to a securely generated 32-byte key in base64. Keep the key stable across deployments. Store it in Cloudflare Worker secrets.
-- Set a separate high-entropy `JH_CRON_TOKEN` Worker secret. Set the same value in the GitHub Actions secret `JOBHUNTER_CRON_TOKEN` and set the repository variable `JOBHUNTER_ORIGIN` to the Cloudflare origin. Run the existing **Run JobHunter daily** action once to verify authentication, queue processing, and a generated PDF. Its daily run is at 9 PM Pakistan time. This workflow drains queued accounts, so a separate Worker cron is unnecessary. [GitHub Actions secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)
+- Confirm the Cron Trigger appears under the deployed Worker. The trigger checks the queue every minute from 9 PM to midnight Pakistan time. Each check takes one eligible workspace. JobHunter stores completion and retry state in D1. Set `JH_CLOUDFLARE_CRON` to `0` and remove the trigger if using the separate GitHub daily workflow as the scheduler. [Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
 - Confirm trusted Google sign-in, two-account isolation, CV upload, pause and resume, and PDF download in the live deployment. Existing Gmail and employer delivery integrations require their own credentials and approved routes. [External integration setup](RELEASE-GATE.md)
 
 ## Public cutover

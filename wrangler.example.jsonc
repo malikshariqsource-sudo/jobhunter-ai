@@ -6,7 +6,11 @@
   "preview_urls": false,
   "build": { "command": "npm run build" },
   "vars": {
-    "JH_PUBLIC_ORIGIN": "https://jobhunter-ai.YOUR-SUBDOMAIN.workers.dev"
+    "JH_PUBLIC_ORIGIN": "https://jobhunter-ai.YOUR-SUBDOMAIN.workers.dev",
+    "JH_CLOUDFLARE_CRON": "1"
+  },
+  "triggers": {
+    "crons": ["* 16-18 * * *"]
   },
   "d1_databases": [
     {

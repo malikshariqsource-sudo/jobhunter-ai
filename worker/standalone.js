@@ -162,5 +162,8 @@ export default {
       headers.set('Content-Type', 'application/json; charset=utf-8');
       return new Response(JSON.stringify({ error: 'JobHunter could not open this workspace. Try again shortly.' }), { status: 503, headers });
     }
+  },
+  scheduled(event, env, ctx) {
+    if (env.JH_CLOUDFLARE_CRON === '1') app.scheduled(event, env, ctx);
   }
 };

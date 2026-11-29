@@ -168,7 +168,7 @@
     const running=manualRun||latest?.status==='running';
     const dailyReady=session.dailyEnabled&&schedulerFresh;
     const scheduleText=hired?'Daily automation ended when you confirmed employment.':!session.dailyEnabled?'The hosted schedule is unavailable. You can still run a search now.':
-      !daily?'Turn on daily search and reports while JobHunter is closed.':dailyReady?'Daily at 9:00 PM Pakistan time.':
+      !daily?'Turn on daily search and reports while JobHunter is closed.':dailyReady?'Daily runs start at 9:00 PM Pakistan time.':
         schedulerLastContact?'The hosted scheduler missed a recent check-in. Use Run now to refresh your results.':'Daily automation is waiting for the scheduler’s first check-in.';
     const automationLabel=hired?'Search ended':running?'Running':!session.dailyEnabled?'Manual only':!daily?'Paused':dailyReady?'Daily active':'Waiting for scheduler';
     const stage=latest?.status==='running'?latest.summary?.stage:null;

@@ -146,6 +146,36 @@ test('the Sites authentication bridge keeps its existing identity and restricts 
   assert.equal((await hit({},'/auth/sign-out',{method:'POST'})).headers.get('Location'),'/signout-with-chatgpt?return_to=%2F');
 });
 
+test('the Cloudflare schedule runs once per active workspace and respects paused and hired profiles',async()=>{
+  const {env,db}=await environment();
+  delete env.JH_CRON_TOKEN;
+  delete env.JH_OPERATOR_EMAIL;
+  const session=()=>standalone.fetch(new Request(origin+'/api/session'),env).then(response=>response.json());
+  const waits=[];
+  const tick=async()=>{
+    standalone.scheduled({cron:'* 16-18 * * *'},env,{waitUntil(promise){waits.push(promise);}});
+    await Promise.all(waits.splice(0));
+  };
+  assert.equal((await session()).dailyEnabled,false);
+  await tick();
+  assert.equal(db.prepare('SELECT count(*) AS count FROM automation_health').get().count,0);
+
+  env.JH_CLOUDFLARE_CRON='1';
+  const cv=await encryptCv(fixture,'google:active',env.JH_CV_KEY);
+  const seed=db.prepare('INSERT INTO profiles(owner,cv,cv_updated,daily,employment_confirmed) VALUES(?,?,?,?,?)');
+  const updated=new Date().toISOString();
+  seed.run('google:active',cv,updated,1,0);
+  seed.run('google:paused',null,null,0,0);
+  seed.run('google:hired',null,null,1,1);
+  assert.equal((await session()).dailyEnabled,true);
+  await tick();
+  await tick();
+  assert.deepEqual(db.prepare('SELECT owner FROM daily_reports').all().map(row=>row.owner),['google:active']);
+  const run=db.prepare('SELECT trigger,status FROM automation_runs').all();
+  assert.deepEqual(run.map(row=>[row.trigger,row.status]),[['scheduled','complete']]);
+  assert.ok(db.prepare('SELECT last_contact FROM automation_health WHERE id=1').get()?.last_contact);
+});
+
 test('the public app links directly to automation and serves its standalone phone app assets',async()=>{
   const homepage=await (await hit({},'/')).text();
   assert.match(homepage,/<link rel="manifest" href="\/app\.webmanifest">/);
