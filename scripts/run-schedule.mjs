@@ -6,7 +6,7 @@ if(origin.protocol!=='https:'||origin.username||origin.password||origin.pathname
 const url=new URL('/api/internal/automation',origin);
 let processed=0, failures=0;
 for(let batch=0;batch<150;batch++) {
-  const response=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(150000),headers:{Authorization:'Bearer '+token}});
+  const response=await fetch(url,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(150000),headers:{Authorization:'Bearer '+token}});
   if(!response.ok)throw new Error(`JobHunter scheduler returned HTTP ${response.status}.`);
   const value=await response.json();
   if(typeof value.remaining!=='boolean'||!Number.isSafeInteger(value.processed)||!Number.isSafeInteger(value.failed))
