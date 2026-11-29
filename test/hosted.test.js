@@ -77,14 +77,18 @@ test('Cloudflare signs in with Google and rejects spoofing, replay and cross-sit
       assert.equal(options.body.get('client_secret'),env.JH_LOGIN_CLIENT_SECRET);
       assert.equal(options.body.get('redirect_uri'),origin+'/auth/google/callback');
       assert.match(options.body.get('code_verifier'),/^[A-Za-z0-9_-]{43}$/);
+      assert.equal(options.headers['Content-Type'],'application/x-www-form-urlencoded');
+      if(options.body.get('code')==='invalid-code')return Response.json({error:'invalid_grant'},{status:400});
+      if(options.body.get('code')==='wrong-client')return Response.json({error:'invalid_client'},{status:401});
       const idToken=await new SignJWT(responseIdentity.claims).setProtectedHeader({alg:'RS256',kid:signingKey.kid})
         .setIssuer('https://accounts.google.com').setAudience(responseIdentity.audience).setIssuedAt().setExpirationTime('2m').sign(privateKey);
       return Response.json({id_token:idToken});
     }
     throw new Error(`Unexpected network call in Cloudflare authentication test: ${url}`);
   };
-  async function start(returnTo) {
-    const response=await app('/auth/sign-in?return_to='+encodeURIComponent(returnTo));
+  async function start(returnTo, browserCookie) {
+    const response=await app('/auth/sign-in?return_to='+encodeURIComponent(returnTo),
+      browserCookie?{headers:{Cookie:browserCookie}}:undefined);
     assert.equal(response.status,303);
     const authorize=new URL(response.headers.get('Location'));
     assert.equal(authorize.origin,'https://accounts.google.com');
@@ -93,6 +97,7 @@ test('Cloudflare signs in with Google and rejects spoofing, replay and cross-sit
     assert.match(authorize.searchParams.get('code_challenge'),/^[A-Za-z0-9_-]{43}$/);
     const cookie=response.headers.getSetCookie()[0];
     assert.match(cookie,/^__Host-jh_login=.*; HttpOnly; Secure; SameSite=Lax$/);
+    assert.notEqual(cookie.split(';')[0].split('=')[1],authorize.searchParams.get('state'));
     return {cookie:cookie.split(';')[0],nonce:authorize.searchParams.get('nonce'),
       callback:'/auth/google/callback?code=fixture&state='+authorize.searchParams.get('state')};
   }
@@ -135,6 +140,31 @@ test('Cloudflare signs in with Google and rejects spoofing, replay and cross-sit
   assert.equal((await app('/api/workspace',{headers:activeHeaders})).status,401);
   db.prepare('UPDATE web_sessions SET expires_at=? WHERE owner=?').run(Date.now()-1000,'google:second-account');
   assert.equal((await app('/api/workspace',{headers:{Cookie:secondSession}})).status,401);
+
+  const firstTab=await start('/#profile');
+  const secondTab=await start('/#tracker',firstTab.cookie);
+  assert.equal(secondTab.cookie,firstTab.cookie);
+  const separateBrowser=await start('/#jobs');
+  assert.equal((await app(firstTab.callback,{headers:{Cookie:separateBrowser.cookie}})).status,400);
+  const cancelled=await app(secondTab.callback.replace('code=fixture','error=access_denied'),{headers:{Cookie:secondTab.cookie}});
+  assert.equal(cancelled.status,400);
+  assert.equal(cancelled.headers.has('Set-Cookie'),false);
+  assert.match(await cancelled.text(),/Google sign-in was cancelled/);
+  const fromFirstTab=await loginAs(firstTab,'first-account','candidate@example.test');
+  assert.equal(fromFirstTab.status,303);
+  assert.equal(fromFirstTab.headers.get('Location'),'/#profile');
+  assert.equal(fromFirstTab.headers.getSetCookie().length,1);
+  const fromSecondTab=await loginAs(secondTab,'second-account','second@example.test');
+  assert.equal(fromSecondTab.status,400);
+
+  const invalidCode=await start('/#automation');
+  const declined=await app(invalidCode.callback.replace('code=fixture','code=invalid-code'),{headers:{Cookie:invalidCode.cookie}});
+  assert.equal(declined.status,400);
+  assert.match(await declined.text(),/Google declined this sign-in code/);
+  const badConfig=await start('/#jobs');
+  const unavailable=await app(badConfig.callback.replace('code=fixture','code=wrong-client'),{headers:{Cookie:badConfig.cookie}});
+  assert.equal(unavailable.status,503);
+  assert.match(await unavailable.text(),/Google rejected JobHunter/);
 });
 
 test('the Sites authentication bridge keeps its existing identity and restricts return paths',async()=>{

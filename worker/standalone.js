@@ -40,20 +40,28 @@ function redirect(location, cookies = []) {
   return new Response(null, { status: 303, headers });
 }
 
-function loginProblem(status, message, cookies = []) {
+function loginProblem(status, message, returnTo = '/#jobs') {
   const headers = securedHeaders();
   headers.set('Content-Type', 'text/html; charset=utf-8');
-  for (const cookie of cookies) headers.append('Set-Cookie', cookie);
-  return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JobHunter sign-in</title><link rel="stylesheet" href="/app.css"><main class="frame"><section class="panel"><h1>JobHunter sign-in</h1><p>${message}</p><div class="action-row"><a class="button" href="/">Back to jobs</a></div></section></main></html>`,
+  const retry = '/auth/sign-in?return_to=' + encodeURIComponent(authReturnTo(returnTo));
+  return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JobHunter sign-in</title><link rel="stylesheet" href="/app.css"><main class="frame"><section class="panel"><h1>JobHunter sign-in</h1><p>${message}</p><div class="action-row"><a class="button dark" href="${retry}">Try Google sign-in again</a><a class="button" href="/">Back to jobs</a></div></section></main></html>`,
     { status, headers });
+}
+
+function failedLogin(reason, status, message, returnTo) {
+  // Log only fixed reason codes. Callback URLs, authorization codes and identities are private.
+  console.warn('JobHunter Google sign-in did not complete', { reason });
+  return loginProblem(status, message, returnTo);
 }
 
 function authConfigured(env, url) {
   return !!(env.DB && env.JH_LOGIN_CLIENT_ID && env.JH_LOGIN_CLIENT_SECRET && url.protocol === 'https:' && url.origin === env.JH_PUBLIC_ORIGIN);
 }
 
-async function beginLogin(url, env) {
+async function beginLogin(request, url, env) {
   if (!authConfigured(env, url)) return loginProblem(503, 'Sign-in is still being set up. You can browse public jobs in the meantime.');
+  // Keep the browser proof stable so starting another attempt cannot invalidate a pending one.
+  const browserProof = readToken(request, authCookie) || random();
   const state = random();
   const verifier = random();
   const nonce = random();
@@ -61,7 +69,7 @@ async function beginLogin(url, env) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM web_login_requests WHERE state_hash IN (SELECT state_hash FROM web_login_requests WHERE expires_at <= ? LIMIT 100)').bind(time),
     env.DB.prepare('INSERT INTO web_login_requests(state_hash,verifier,nonce,return_to,expires_at) VALUES(?,?,?,?,?)')
-      .bind(await digest(state), verifier, nonce, authReturnTo(url.searchParams.get('return_to')), time + loginSeconds * 1000)
+      .bind(await digest(state + '.' + browserProof), verifier, nonce, authReturnTo(url.searchParams.get('return_to')), time + loginSeconds * 1000)
   ]);
   const authorization = new URL('https://accounts.google.com/o/oauth2/v2/auth');
   authorization.search = new URLSearchParams({
@@ -74,43 +82,75 @@ async function beginLogin(url, env) {
     code_challenge_method: 'S256',
     prompt: 'select_account'
   });
-  return redirect(authorization.href, [cookieHeader(authCookie, state, loginSeconds)]);
+  return redirect(authorization.href, [cookieHeader(authCookie, browserProof, loginSeconds)]);
 }
 
 async function finishLogin(request, url, env) {
-  const removeState = cookieHeader(authCookie, '', 0);
-  const problem = () => loginProblem(400, 'Sign-in could not be completed. Return to JobHunter and sign in again.', [removeState]);
-  if (!authConfigured(env, url)) return problem();
-  const state = readToken(request, authCookie);
+  if (!authConfigured(env, url)) return failedLogin('configuration_missing', 503, 'Google sign-in is temporarily unavailable.');
+  const state = url.searchParams.get('state');
+  const browserProof = readToken(request, authCookie);
+  if (!browserProof || !tokenPattern.test(state || '')) {
+    return failedLogin('browser_state_missing', 400,
+      'This sign-in could not be matched to your browser. Open JobHunter in your regular browser and start a fresh sign-in there.');
+  }
+  // Accept legacy attempts that were started shortly before the change.
+  const stateHash = await digest(state === browserProof ? state : state + '.' + browserProof);
   const code = url.searchParams.get('code');
-  if (!state || state !== url.searchParams.get('state')) return problem();
   const claim = await env.DB.prepare('DELETE FROM web_login_requests WHERE state_hash=? AND expires_at>? RETURNING verifier,nonce,return_to')
-    .bind(await digest(state), Date.now()).first();
-  if (!claim || !code || code.length > 2048) return problem();
-  let identity;
+    .bind(stateHash, Date.now()).first();
+  if (!claim) return failedLogin('attempt_expired_or_used', 400, 'This sign-in has expired or was already used. Start a fresh sign-in.');
+  if (url.searchParams.get('error') === 'access_denied') {
+    return failedLogin('google_access_denied', 400, 'Google sign-in was cancelled. Try again when you’re ready.', claim.return_to);
+  }
+  if (!code || code.length > 2048) {
+    return failedLogin('google_no_code', 400, 'Google returned without a sign-in code. Start a fresh sign-in.', claim.return_to);
+  }
+  let signedIdentity;
   try {
     const token = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+      headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         grant_type: 'authorization_code', code, code_verifier: claim.verifier,
         client_id: env.JH_LOGIN_CLIENT_ID, client_secret: env.JH_LOGIN_CLIENT_SECRET,
         redirect_uri: `${url.origin}/auth/google/callback`
       })
     });
-    if (!token.ok) return problem();
-    const { id_token: signedIdentity } = await token.json();
-    if (typeof signedIdentity !== 'string' || signedIdentity.length > 12000) return problem();
+    const reply = await token.json().catch(() => null);
+    if (!token.ok) {
+      if (reply?.error === 'invalid_grant') {
+        return failedLogin('google_invalid_grant', 400, 'Google declined this sign-in code. Start a fresh sign-in.', claim.return_to);
+      }
+      if (reply?.error === 'invalid_client' || reply?.error === 'unauthorized_client') {
+        return failedLogin('google_invalid_client', 503, 'Google rejected JobHunter’s sign-in configuration. Try again later.', claim.return_to);
+      }
+      return failedLogin('google_exchange_error', 503, 'JobHunter could not connect to Google sign-in. Try again shortly.', claim.return_to);
+    }
+    signedIdentity = reply?.id_token;
+    if (typeof signedIdentity !== 'string' || signedIdentity.length > 12000) {
+      return failedLogin('google_no_identity', 503, 'Google did not return a usable sign-in response. Try again shortly.', claim.return_to);
+    }
+  } catch {
+    return failedLogin('google_unreachable', 503, 'JobHunter could not connect to Google sign-in. Try again shortly.', claim.return_to);
+  }
+  let identity;
+  try {
     ({ payload: identity } = await jwtVerify(signedIdentity, googleKeys, {
       issuer: ['https://accounts.google.com', 'accounts.google.com'],
       audience: env.JH_LOGIN_CLIENT_ID,
       algorithms: ['RS256'], requiredClaims: ['exp'], maxTokenAge: '10 minutes', clockTolerance: 15
     }));
   } catch {
-    return problem();
+    return failedLogin('google_identity_unverified', 400, 'JobHunter could not verify this Google sign-in. Start a fresh sign-in.', claim.return_to);
   }
   const { nonce, sub, email, email_verified: verified, aud, azp } = identity;
-  if (nonce !== claim.nonce || typeof sub !== 'string' || !/^[A-Za-z0-9._-]{1,255}$/.test(sub) || !validMailbox(email) || verified !== true ||
-      ((azp !== undefined || (Array.isArray(aud) && aud.length > 1)) && azp !== env.JH_LOGIN_CLIENT_ID)) return problem();
+  if (nonce !== claim.nonce || typeof sub !== 'string' || !/^[A-Za-z0-9._-]{1,255}$/.test(sub) ||
+      ((azp !== undefined || (Array.isArray(aud) && aud.length > 1)) && azp !== env.JH_LOGIN_CLIENT_ID)) {
+    return failedLogin('google_claim_mismatch', 400, 'JobHunter could not verify this Google sign-in. Start a fresh sign-in.', claim.return_to);
+  }
+  if (!validMailbox(email) || verified !== true) {
+    return failedLogin('google_email_unverified', 400, 'JobHunter needs a verified Google email address. Sign in with a verified Google account.', claim.return_to);
+  }
 
   const session = random();
   const time = Date.now();
@@ -122,7 +162,7 @@ async function finishLogin(request, url, env) {
   statements.push(env.DB.prepare('INSERT INTO web_sessions(token_hash,owner,email,expires_at) VALUES(?,?,?,?)')
     .bind(await digest(session), `google:${sub}`, email, time + sessionSeconds * 1000));
   await env.DB.batch(statements);
-  return redirect(authReturnTo(claim.return_to), [removeState, cookieHeader(sessionCookie, session, sessionSeconds)]);
+  return redirect(authReturnTo(claim.return_to), [cookieHeader(sessionCookie, session, sessionSeconds)]);
 }
 
 async function signOut(request, url, env) {
@@ -137,7 +177,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     try {
-      if (request.method === 'GET' && url.pathname === '/auth/sign-in') return await beginLogin(url, env);
+      if (request.method === 'GET' && url.pathname === '/auth/sign-in') return await beginLogin(request, url, env);
       if (request.method === 'GET' && url.pathname === '/auth/google/callback') return await finishLogin(request, url, env);
       if (url.pathname === '/auth/sign-out') return await signOut(request, url, env);
       const headers = new Headers(request.headers);
@@ -157,7 +197,7 @@ export default {
       }
       return await app.fetch(new Request(request, { headers }), env, ctx);
     } catch {
-      if (url.pathname.startsWith('/auth/')) return loginProblem(503, 'Sign-in is temporarily unavailable. Please try again.');
+      if (url.pathname.startsWith('/auth/')) return failedLogin('runtime_error', 503, 'Sign-in is temporarily unavailable. Please try again.');
       const headers = securedHeaders();
       headers.set('Content-Type', 'application/json; charset=utf-8');
       return new Response(JSON.stringify({ error: 'JobHunter could not open this workspace. Try again shortly.' }), { status: 503, headers });
