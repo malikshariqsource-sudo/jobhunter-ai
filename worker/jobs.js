@@ -18,7 +18,7 @@ function compensation(item,kind) {
   let value;
   if(kind==='lever')value=item.salaryRange;
   if(kind==='ashby'&&Array.isArray(item.compensation?.summaryComponents)) {
-    const components=item.compensation.summaryComponents.filter(row=>row.compensationType==='Salary');
+    const components=item.compensation.summaryComponents.filter(row=>row?.compensationType==='Salary');
     if(components.length===1) {
       const {currencyCode,minValue,maxValue,interval}=components[0];
       value={currency:currencyCode,min:minValue,max:maxValue,interval};
@@ -31,6 +31,7 @@ function compensation(item,kind) {
 }
 
 function listing(item,kind,board,company) {
+  if(!item || typeof item!=='object' || Array.isArray(item))return null;
   if(kind==='ashby'&&item.isListed===false)return null;
   const title = clean(item.title || item.text);
   const location = clean(item.location?.name || item.location || item.categories?.location || item.locationName);
@@ -75,8 +76,8 @@ async function readFeed([kind,board,company]) {
   if(!response.ok) throw new Error('Feed could not be read.');
   const result=await response.json();
   if(kind==='smartrecruiters') {
-    if(!Array.isArray(result.content))throw new Error('Unsupported listing format.');
-    const rows=await Promise.allSettled(result.content.slice(0,5).filter(item=>/^\d{1,24}$/.test(item.id)).map(async item=>{
+    if(!Array.isArray(result?.content))throw new Error('Unsupported listing format.');
+    const rows=await Promise.allSettled(result.content.slice(0,5).filter(item=>/^\d{1,24}$/.test(item?.id)).map(async item=>{
       const details=await fetch(smartBase+'/'+item.id,{redirect:'error',headers:{Accept:'application/json'},signal:AbortSignal.timeout(5500)});
       if(!details.ok)throw new Error('Posting details were unavailable.');
       const full=await details.json(),location=full.location||item.location||{};
@@ -89,10 +90,19 @@ async function readFeed([kind,board,company]) {
     if (!jobs.length&&rows.some(row=>row.status==='rejected'))throw new Error('Posting details were unavailable.');
     return jobs;
   }
-  const list=kind==='lever'?result:result.jobs;
+  const list=kind==='lever'?result:result?.jobs;
   if(!Array.isArray(list)) throw new Error('Unsupported listing format.');
   return list.map(item=>listing(item,kind,board,company)).filter(Boolean)
     .sort((a,b)=>String(b.publish||'').localeCompare(String(a.publish||''))).slice(0,160);
+}
+
+function cachedJobs(row) {
+  if(!row)return null;
+  try {
+    const jobs=JSON.parse(row.payload);
+    if(!Array.isArray(jobs)||!jobs.every(job=>job&&typeof job==='object'&&typeof job.id==='string'&&typeof job.title==='string'&&typeof job.company==='string'&&typeof job.url==='string'))return null;
+    return jobs;
+  } catch {return null;}
 }
 
 export async function jobCatalog(env,{preferFresh=false}={}) {
@@ -101,15 +111,15 @@ export async function jobCatalog(env,{preferFresh=false}={}) {
   const now=Date.now();
   const maxAge=(preferFresh?1:5)*60000;
   const results=await Promise.all(boards(env).map(async feed=>{
-    const key=feed[0]+':'+feed[1], cached=previous.get(key);
-    if(cached && now-cached.fetched_at<maxAge) return {jobs:JSON.parse(cached.payload).map(job=>({...job,verified:true})),at:cached.fetched_at};
+    const key=feed[0]+':'+feed[1], cached=previous.get(key), parsed=cachedJobs(cached);
+    if(parsed && now-cached.fetched_at<maxAge) return {jobs:parsed.map(job=>({...job,verified:true})),at:cached.fetched_at};
     try {
       const jobs=await readFeed(feed);
       await env.DB.prepare('INSERT INTO feed_cache(feed,payload,fetched_at) VALUES(?,?,?) ON CONFLICT(feed) DO UPDATE SET payload=excluded.payload,fetched_at=excluded.fetched_at')
         .bind(key,JSON.stringify(jobs),now).run();
       return {jobs,at:now};
     } catch {
-      if(cached && now-cached.fetched_at<2*86400000) return {jobs:JSON.parse(cached.payload).map(job=>({...job,stale:true})),at:cached.fetched_at,stale:true};
+      if(parsed && now-cached.fetched_at<2*86400000) return {jobs:parsed.map(job=>({...job,stale:true})),at:cached.fetched_at,stale:true};
       return {jobs:[],at:0,stale:true};
     }
   }));
