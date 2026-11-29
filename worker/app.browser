@@ -38,10 +38,11 @@
 
   async function request(path,method='GET',value,extra={}) {
     const file=value instanceof File;
-    const response=await fetch(path,{method,headers:{...(value&&!file?{'Content-Type':'application/json'}:{}),...extra},
+    const response=await fetch(path,{method,signal:AbortSignal.timeout(120000),headers:{...(value&&!file?{'Content-Type':'application/json'}:{}),...extra},
       body:value?(file?value:JSON.stringify(value)):undefined});
-    const data=await response.json();
-    if(!response.ok) throw new Error(data.error||'Something went wrong. Try again.');
+    const data=await response.json().catch(()=>null);
+    if(!response.ok) throw new Error(data?.error||`JobHunter request failed (${response.status}). Try again.`);
+    if(!data||typeof data!=='object')throw new Error('JobHunter returned an unexpected response. Try again.');
     return data;
   }
   function notify(message) {
@@ -346,7 +347,7 @@
       let result;
       try{result=await request('/api/automation/run','POST',{});}
       finally{clearInterval(statusPoll);manualRun=false;render();await refreshWorkspace().catch(()=>{});}
-      notify(result.status==='skipped'?'An automation run is already active.':result.status==='paused'?'Resume the job search to run it again.':`${result.matches} matches · ${result.sent} applications · PDF ready.`);
+      notify(result.status==='skipped'?'An automation run is already active or has finished.':result.status==='paused'?'Resume the job search to run it again.':result.status==='complete'?`${result.matches} matches · ${result.sent} applications · PDF ready.`:'The run needs attention. Check the tracker.');
     },control);
     if(control.hasAttribute('data-daily'))action(async()=>{
       const enabled=!workspace.daily;await request('/api/automation/control','POST',{enabled});await refreshWorkspace();
