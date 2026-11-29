@@ -15,7 +15,7 @@ const secretOwner=owner=>'gmail:'+owner;
 export const gmailConfigured=env=>!!(env.JH_GMAIL_CLIENT_ID&&env.JH_GMAIL_CLIENT_SECRET&&env.JH_CV_KEY&&/^https:\/\/[a-z0-9.-]+$/i.test(env.JH_PUBLIC_ORIGIN||''));
 
 async function token(env,fields) {
-  const response=await fetch(exchangeUrl,{method:'POST',redirect:'error',signal:AbortSignal.timeout(7000),
+  const response=await fetch(exchangeUrl,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(7000),
     body:new URLSearchParams({client_id:env.JH_GMAIL_CLIENT_ID,client_secret:env.JH_GMAIL_CLIENT_SECRET,...fields})});
   if(!response.ok)throw new Error('Gmail authorization could not be completed. Reconnect the account.');
   return response.json();
@@ -45,7 +45,7 @@ export async function completeGmail(env,owner,url) {
     let sender=null;
     if(request.wants_send) {
       if(typeof result.access_token!=='string'||!result.access_token)throw new Error('Gmail sender could not be verified.');
-      const response=await fetch(mailbox+'profile',{headers:{Authorization:'Bearer '+result.access_token},redirect:'error',signal:AbortSignal.timeout(6500)});
+      const response=await fetch(mailbox+'profile',{headers:{Authorization:'Bearer '+result.access_token},redirect:'manual',signal:AbortSignal.timeout(6500)});
       if(!response.ok)throw new Error('Gmail sender could not be verified.');
       sender=(await response.json()).emailAddress;
       if(!validMailbox(sender))throw new Error('Gmail sender could not be verified.');
@@ -77,7 +77,7 @@ export async function gmailApplicationAccess(env,owner) {
 
 export async function sendGmailMessage(accessToken,raw) {
   const response=await fetch(mailbox+'messages/send',{method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},
-    body:JSON.stringify({raw}),redirect:'error',signal:AbortSignal.timeout(11000)});
+    body:JSON.stringify({raw}),redirect:'manual',signal:AbortSignal.timeout(11000)});
   const result=await response.json().catch(()=>null);
   const validId=value=>typeof value==='string'&&/^[a-z0-9_-]{1,125}$/i.test(value);
   if(response.ok&&validId(result?.id))return {status:'accepted',receipt:result.id,threadId:validId(result.threadId)?result.threadId:null};
@@ -96,7 +96,7 @@ export async function revokeGmailToken(env,owner,sealed) {
   if(!sealed)return true;
   try {
     const refresh=await decryptCv(sealed,secretOwner(owner),env.JH_CV_KEY);
-    return (await fetch(revokeUrl,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),body:new URLSearchParams({token:refresh})})).ok;
+    return (await fetch(revokeUrl,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(5000),body:new URLSearchParams({token:refresh})})).ok;
   }catch{return false;}
 }
 
@@ -187,7 +187,7 @@ export async function scanGmail(env,owner,preference) {
   const {access_token}=await token(env,{grant_type:'refresh_token',refresh_token});
   if(!access_token)throw new Error('Gmail has to be reconnected.');
   const api=async path=>{
-    const response=await fetch(mailbox+path,{headers:{Authorization:'Bearer '+access_token},redirect:'error',signal:AbortSignal.timeout(7000)});
+    const response=await fetch(mailbox+path,{headers:{Authorization:'Bearer '+access_token},redirect:'manual',signal:AbortSignal.timeout(7000)});
     if(!response.ok)throw new Error('The labeled Gmail inbox was unavailable.');
     return response.json();
   };

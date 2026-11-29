@@ -25,7 +25,7 @@ const unescapeXml=value=>String(value||'').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g
   });
 
 async function readFeed(url) {
-  const response=await fetch(url,{headers:{Accept:'application/atom+xml, application/xml, text/xml'},redirect:'error',signal:AbortSignal.timeout(6500)});
+  const response=await fetch(url,{headers:{Accept:'application/atom+xml, application/xml, text/xml'},redirect:'manual',signal:AbortSignal.timeout(6500)});
   if(!response.ok||Number(response.headers.get('Content-Length'))>limit||!response.body)throw new Error('Google Alerts feed unavailable.');
   const reader=response.body.getReader(),decoder=new TextDecoder();
   let size=0,xml='';

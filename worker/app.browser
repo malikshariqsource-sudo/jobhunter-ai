@@ -32,16 +32,17 @@
   };
   let session=null, workspace=null, jobs=[], total=0, feed=null, nextOffset=null, error='', busy=false, toastTimer;
   let jobRequest=0,workspaceRequest=0,sourceRequest=0,refreshing=false,manualRun=false,installPrompt=null;
-  let sourceDirectory=null,sourcesError='';
+  let sourceDirectory=null,sourcesError='',sessionError='',workspaceError='',checkingSession=false;
   let filter={q:'',place:'',remote:false,source:'all'}, tab='jobs', matching=false, firstSearch=0;
   const activePage=()=>['sources','automation','tracker','profile'].includes(location.hash.slice(1))?location.hash.slice(1):'jobs';
 
   async function request(path,method='GET',value,extra={}) {
     const file=value instanceof File;
-    const response=await fetch(path,{method,headers:{...(value&&!file?{'Content-Type':'application/json'}:{}),...extra},
+    const response=await fetch(path,{method,signal:AbortSignal.timeout(120000),headers:{...(value&&!file?{'Content-Type':'application/json'}:{}),...extra},
       body:value?(file?value:JSON.stringify(value)):undefined});
-    const data=await response.json();
-    if(!response.ok) throw new Error(data.error||'Something went wrong. Try again.');
+    const data=await response.json().catch(()=>null);
+    if(!response.ok) throw new Error(data?.error||`JobHunter request failed (${response.status}). Try again.`);
+    if(!data||typeof data!=='object')throw new Error('JobHunter returned an unexpected response. Try again.');
     return data;
   }
   function notify(message) {
@@ -96,11 +97,44 @@
   async function refreshWorkspace(page) {
     const current=++workspaceRequest;
     if(session?.signedIn) {
-      const result=await request('/api/workspace');
-      if(current!==workspaceRequest)return;
-      workspace=result;
+      try {
+        const result=await request('/api/workspace');
+        if(current!==workspaceRequest)return;
+        workspace=result;workspaceError='';
+      } catch(err) {
+        if(current!==workspaceRequest)return;
+        workspaceError=err.message;
+        if(!page||activePage()===page)render();
+        throw err;
+      }
     }
     if(!page||activePage()===page)render();
+  }
+  function workspacePending() {
+    const message=sessionError||workspaceError;
+    return '<section class="page"><div class="panel workspace-note" role="status"><h2>'+ (message?'Unable to open your workspace':'Opening your workspace…')+'</h2>'+(message?'<p>'+esc(message)+'</p><button class="button dark" type="button" data-retry-session>Try again</button>':'')+'</div></section>';
+  }
+  async function loadSession() {
+    if(checkingSession)return;
+    checkingSession=true;
+    sessionError='';workspaceError='';
+    try {
+      session=await request('/api/session');
+      if(!session.signedIn){workspace=null;matching=false;}
+      render();
+      await refreshWorkspace();
+      if(workspace?.cvUpdated&&!filter.q&&!filter.place&&!filter.remote){
+        matching=true;
+        filter={...filter,q:workspace.searchRoles[0]||'',place:workspace.profile.locations[0]||''};
+        if(activePage()==='sources')loadSources();
+        await findJobs();
+      }
+    } catch(err) {
+      if(!session)sessionError=err.message;
+      notify(err.message);
+    } finally {
+      checkingSession=false;render();
+    }
   }
   async function refreshVisible() {
     const page=activePage();
@@ -159,7 +193,7 @@
   }
   function automation() {
     const heading='<div class="section-head"><div><h1>Automation</h1><p>Run your job search now or let it run daily while the app is closed.</p></div><a class="button subtle" href="#sources">Job platforms</a></div>';
-    if(!session||session.signedIn&&!workspace)return `<section class="page">${heading}<div class="empty" role="status">Checking automation status…</div></section>`;
+    if(!session||session.signedIn&&!workspace)return workspacePending();
     if(!session.signedIn)return `<section class="page">${heading}<div class="panel workspace-note"><h2>Start with your CV</h2><p>Sign in and upload your CV to start matching roles and generating daily reports.</p>${signin('automation')}</div></section>`;
     const {runs,reports,hired,daily,cvUpdated,profile:savedPreferences,schedulerLastContact}=workspace;
     if(!cvUpdated)return `<section class="page">${heading}<div class="panel workspace-note"><h2>Upload your CV</h2><p>JobHunter uses the skills and experience in your CV to find matching vacancies.</p><a class="button dark" href="#profile">Upload my CV</a></div></section>`;
@@ -198,8 +232,9 @@
       </div></section>`;
   }
   function tracker() {
-    if(!session?.signedIn)return lock('tracker','Open your private tracker','Sign in to see applications, recruiter replies and daily reports.');
-    if(!workspace)return '<section class="page"><div class="empty">Opening your workspace…</div></section>';
+    if(!session)return workspacePending();
+    if(!session.signedIn)return lock('tracker','Open your private tracker','Sign in to see applications, recruiter replies and daily reports.');
+    if(!workspace)return workspacePending();
     const {saved,reports,day,inbox,reviews,upcomingInterviews}=workspace;
     const sent=saved.filter(item=>item.applied_at).length;
     const todayImportant=inbox.filter(item=>importantReplies.has(item.category)&&readableDate(item.received_at)===readableDate(day+'T00:00:00+05:00')).length;
@@ -216,8 +251,9 @@
       </div></section>`;
   }
   function profile() {
-    if(!session?.signedIn)return lock('profile','Match jobs with your CV','Sign in to build a private profile you can open from any device.');
-    if(!workspace)return '<section class="page"><div class="empty">Opening your profile…</div></section>';
+    if(!session)return workspacePending();
+    if(!session.signedIn)return lock('profile','Match jobs with your CV','Sign in to build a private profile you can open from any device.');
+    if(!workspace)return workspacePending();
     const p=workspace.profile;
     const starting=!workspace.cvUpdated&&!workspace.hired;
     const canSend=session.applyAvailable||session.emailApplyAvailable;
@@ -321,6 +357,7 @@
     if(control.hasAttribute('data-close'))dialog.close();
     if(control.hasAttribute('data-install'))action(installApp,control);
     if(control.hasAttribute('data-source-retry'))action(loadSources,control);
+    if(control.hasAttribute('data-retry-session'))action(loadSession,control);
     if(control.dataset.sourceSearch)action(async()=>{
       const source=sourceDirectory?.find(item=>item.id===control.dataset.sourceSearch);
       if(!source)return;
@@ -346,7 +383,7 @@
       let result;
       try{result=await request('/api/automation/run','POST',{});}
       finally{clearInterval(statusPoll);manualRun=false;render();await refreshWorkspace().catch(()=>{});}
-      notify(result.status==='skipped'?'An automation run is already active.':result.status==='paused'?'Resume the job search to run it again.':`${result.matches} matches · ${result.sent} applications · PDF ready.`);
+      notify(result.status==='skipped'?'An automation run is already active or has finished.':result.status==='paused'?'Resume the job search to run it again.':result.status==='complete'?`${result.matches} matches · ${result.sent} applications · PDF ready.`:'The run needs attention. Check the tracker.');
     },control);
     if(control.hasAttribute('data-daily'))action(async()=>{
       const enabled=!workspace.daily;await request('/api/automation/control','POST',{enabled});await refreshWorkspace();
@@ -425,14 +462,5 @@
   render();
   findJobs();
   if(activePage()==='sources')loadSources();
-  request('/api/session').then(async result=>{
-    session=result;
-    await refreshWorkspace();
-    if(workspace?.cvUpdated&&!filter.q&&!filter.place&&!filter.remote){
-      matching=true;
-      filter={...filter,q:workspace.searchRoles[0]||'',place:workspace.profile.locations[0]||''};
-      if(activePage()==='sources')loadSources();
-      await findJobs();
-    }
-  }).catch(err=>{notify(err.message);render();});
+  loadSession();
 })();
