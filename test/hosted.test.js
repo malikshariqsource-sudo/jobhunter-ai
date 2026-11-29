@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { zipSync } from 'fflate';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import worker from '../dist/server/index.js';
@@ -17,6 +17,15 @@ const fixture='RPA Automation Developer with six projects in UiPath, SQL, Python
 const job={id:'greenhouse:canonical:qa1',title:'RPA Automation Developer',company:'Example QA Employer',location:'Lahore, Pakistan',
   description:'UiPath, Python, SQL and Orchestrator. Bachelor degree.',publish:new Date().toISOString(),
   workplace:'remote',source:'greenhouse',url:'https://job-boards.greenhouse.io/canonical/jobs/123'};
+
+test('Worker fetches avoid the redirect:error option unsupported by Cloudflare Workers',async()=>{
+  const directory=new URL('../worker/',import.meta.url);
+  for(const entry of await readdir(directory)) {
+    if(!entry.endsWith('.js'))continue;
+    const source=await readFile(new URL(entry,directory),'utf8');
+    assert.doesNotMatch(source,/redirect:\s*['"]error['"]/,entry);
+  }
+});
 
 async function environment() {
   const db=new DatabaseSync(':memory:');
@@ -74,12 +83,16 @@ test('Cloudflare signs in with Google and rejects spoofing, replay and cross-sit
     if(url==='https://www.googleapis.com/oauth2/v3/certs')return Response.json({keys:[signingKey]});
     if(url==='https://oauth2.googleapis.com/token') {
       remoteCalls++;
-      assert.equal(options.body.get('client_secret'),env.JH_LOGIN_CLIENT_SECRET);
-      assert.equal(options.body.get('redirect_uri'),origin+'/auth/google/callback');
-      assert.match(options.body.get('code_verifier'),/^[A-Za-z0-9_-]{43}$/);
+      const params=new URLSearchParams(options.body);
+      assert.equal(params.get('client_secret'),env.JH_LOGIN_CLIENT_SECRET);
+      assert.equal(params.get('redirect_uri'),origin+'/auth/google/callback');
+      assert.match(params.get('code_verifier'),/^[A-Za-z0-9_-]{43}$/);
       assert.equal(options.headers['Content-Type'],'application/x-www-form-urlencoded');
-      if(options.body.get('code')==='invalid-code')return Response.json({error:'invalid_grant'},{status:400});
-      if(options.body.get('code')==='wrong-client')return Response.json({error:'invalid_client'},{status:401});
+      assert.equal(options.redirect,'manual');
+      if(params.get('code')==='invalid-code')return Response.json({error:'invalid_grant'},{status:400});
+      if(params.get('code')==='wrong-client')return Response.json({error:'invalid_client'},{status:401});
+      if(params.get('code')==='redirect-mismatch')return Response.json({error:'redirect_uri_mismatch'},{status:400});
+      if(params.get('code')==='token-timeout')throw Object.assign(new Error('token exchange timed out'),{name:'TimeoutError'});
       const idToken=await new SignJWT(responseIdentity.claims).setProtectedHeader({alg:'RS256',kid:signingKey.kid})
         .setIssuer('https://accounts.google.com').setAudience(responseIdentity.audience).setIssuedAt().setExpirationTime('2m').sign(privateKey);
       return Response.json({id_token:idToken});
@@ -164,7 +177,19 @@ test('Cloudflare signs in with Google and rejects spoofing, replay and cross-sit
   const badConfig=await start('/#jobs');
   const unavailable=await app(badConfig.callback.replace('code=fixture','code=wrong-client'),{headers:{Cookie:badConfig.cookie}});
   assert.equal(unavailable.status,503);
-  assert.match(await unavailable.text(),/Google rejected JobHunter/);
+  const unavailablePage=await unavailable.text();
+  assert.match(unavailablePage,/Google rejected JobHunter/);
+  assert.match(unavailablePage,/Reference: google_invalid_client/);
+
+  const badRedirect=await start('/#jobs');
+  const mismatch=await app(badRedirect.callback.replace('code=fixture','code=redirect-mismatch'),{headers:{Cookie:badRedirect.cookie}});
+  assert.equal(mismatch.status,503);
+  assert.match(await mismatch.text(),/Reference: google_redirect_mismatch/);
+
+  const slowToken=await start('/#jobs');
+  const timedOut=await app(slowToken.callback.replace('code=fixture','code=token-timeout'),{headers:{Cookie:slowToken.cookie}});
+  assert.equal(timedOut.status,503);
+  assert.match(await timedOut.text(),/Reference: google_token_timeout/);
 });
 
 test('the Sites authentication bridge keeps its existing identity and restricts return paths',async()=>{
@@ -530,7 +555,7 @@ test('Google Alerts feeds import private vacancy leads without Gmail and check a
     entry('https://jobs.example.org/jobs/developer-420','Expired test vacancy','2020-01-01T04:00:00Z')];
   globalThis.fetch=async(target,options)=>{
     assert.equal(target,feed);
-    assert.equal(options.redirect,'error');
+    assert.equal(options.redirect,'manual');
     calls++;
     return new Response('<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom">'+entries.join('')+'</feed>');
   };
